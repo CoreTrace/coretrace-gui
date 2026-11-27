@@ -21,7 +21,7 @@ export type CloudRunModel = {
   busy: boolean;
   /** Each resolves to whether the platform accepted the action; the reason
       for a refusal has already been shown. */
-  start: (workspace: string, org: string) => Promise<boolean>;
+  start: (workspace: string, org: string, tools?: string[]) => Promise<boolean>;
   approve: (job: string) => Promise<boolean>;
   cancel: (job?: string) => Promise<boolean>;
 };
@@ -179,8 +179,12 @@ export function useCloudRun({
   return {
     phase,
     busy,
-    start: (workspace, org) =>
-      guard(() => desktop.startCloudRun(workspace, org)),
+    start: (workspace, org, tools) =>
+      guard(() =>
+        tools?.length
+          ? desktop.startCloudRun(workspace, org, tools)
+          : desktop.startCloudRun(workspace, org),
+      ),
     approve: (job) => guard(() => desktop.confirmCloudRun(job)),
     cancel: (job) => guard(() => desktop.cancelCloudRun(job)),
   };

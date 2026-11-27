@@ -24,6 +24,7 @@ export function CloudRun({
   run,
   workspace,
   org,
+  tools,
   showStart = true,
   target,
   openResult,
@@ -32,6 +33,8 @@ export function CloudRun({
   run: CloudRunModel;
   workspace: string;
   org: string;
+  /** The tools to run; absent or empty lets the platform choose them. */
+  tools?: string[];
   /** Whether this panel offers its own way to start a run. When the page has
       one button for every kind of analysis, this panel only reports progress
       and stays out of sight until there is some. */
@@ -41,8 +44,9 @@ export function CloudRun({
   retryLocally?: () => void;
 }) {
   const { phase, busy } = run;
-  const startRun = () => void run.start(workspace, org);
-  const stop = () => void run.cancel();
+  const startRun = () => void run.start(workspace, org, tools);
+  const stop = () =>
+    void run.cancel(phase.phase === "quoted" ? phase.job : undefined);
 
   // Nothing has happened and this panel cannot start anything: showing an
   // empty box headed "Analyser dans le cloud" only competes with the button

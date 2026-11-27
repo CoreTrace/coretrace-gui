@@ -1,26 +1,44 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktop, errorMessage } from "./bridge";
-import type { Installation, Job, Limits, Me, Repository, Tool } from "./types";
+import type {
+  Installation,
+  Job,
+  Limits,
+  Me,
+  Plan,
+  Repository,
+  Tool,
+} from "./types";
 
 interface Data {
   limits: Limits | null;
   jobs: Job[];
   repositories: Repository[];
   tools: Tool[];
+  /** Every plan, cheapest first, to say which one unlocks a tool. */
+  plans: Plan[];
 }
 type Resource = keyof Data;
-const resources: Resource[] = ["limits", "jobs", "repositories", "tools"];
+const resources: Resource[] = [
+  "limits",
+  "jobs",
+  "repositories",
+  "tools",
+  "plans",
+];
 const empty = (): Data => ({
   limits: null,
   jobs: [],
   repositories: [],
   tools: [],
+  plans: [],
 });
 const names: Record<Resource, string> = {
   limits: "Quota",
   jobs: "Historique",
   repositories: "Dépôts",
   tools: "Outils",
+  plans: "Offres",
 };
 export type ResourceState = { loading: boolean; error: string; ready: boolean };
 type States = Partial<Record<Resource, ResourceState>>;
@@ -52,6 +70,7 @@ export function useCloud() {
     jobs: 0,
     repositories: 0,
     tools: 0,
+    plans: 0,
   });
   const resetResources = useCallback(() => {
     epoch.current++;
@@ -193,6 +212,9 @@ export function useCloud() {
               } else if (key === "limits") {
                 const limits = await desktop.readCloud<Limits>("limits", org);
                 store((previous) => ({ ...previous, limits }));
+              } else if (key === "plans") {
+                const plans = await desktop.readCloud<Plan[]>("plans");
+                store((previous) => ({ ...previous, plans }));
               } else {
                 const tools = await desktop.readCloud<Tool[]>("tools", org);
                 store((previous) => ({ ...previous, tools }));
@@ -250,7 +272,7 @@ export function useCloud() {
   const error = [
     identityError,
     ...resources
-      .filter((key) => states[key]?.error)
+      .filter((key) => key !== "plans" && states[key]?.error)
       .map((key) => names[key] + " · " + states[key]?.error),
   ]
     .filter(Boolean)

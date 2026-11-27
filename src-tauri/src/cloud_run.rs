@@ -403,7 +403,7 @@ async fn run_until_quote(
         .unwrap_or_default();
     let mut body = json!({
         "input_id": input,
-        "allow_partial": true,
+        "allow_partial": tools.is_empty(),
         "idempotency_key": uuid::Uuid::new_v4().to_string(),
         "label": label,
     });

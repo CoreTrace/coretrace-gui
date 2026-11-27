@@ -2,7 +2,8 @@ import type { AnalyserStatus } from "../bridge";
 import { ToolCoverage } from "../components/ToolCoverage";
 import { Dialog } from "../components/Dialog";
 import { downloadSize } from "../launch";
-import type { Workspace } from "../types";
+import type { Plan, Tool, ToolStatus, Workspace } from "../types";
+import { CloudToolPicker, useToolSelection } from "./CloudToolPicker";
 
 export type LaunchTarget = { workspace: Workspace; file?: string };
 
@@ -15,6 +16,9 @@ export function AnalysisLaunch({
   dirty,
   fileDirty,
   org,
+  cloudTools = [],
+  cloudPlans = [],
+  cloudScope,
   launchError,
   runAnalysis,
   refreshAnalyser,
@@ -32,8 +36,17 @@ export function AnalysisLaunch({
   dirty: boolean;
   fileDirty: boolean;
   org?: string;
+  /** The organisation's catalogue, from `GET /v1/tools`. */
+  cloudTools?: Tool[];
+  /** Every plan, cheapest first, from `GET /v1/plans`. */
+  cloudPlans?: Plan[];
+  cloudScope?: string;
   launchError: string;
-  runAnalysis: (mode: "local" | "cloud", file?: string) => Promise<void>;
+  runAnalysis: (
+    mode: "local" | "cloud",
+    file?: string,
+    tools?: string[],
+  ) => Promise<void>;
   refreshAnalyser: () => Promise<void>;
   chooseLocalAnalyser: () => Promise<void>;
   cancelInstall: () => void;
@@ -43,6 +56,10 @@ export function AnalysisLaunch({
 }) {
   const localAvailable = !!(analyserInfo?.path || analyserInfo?.available);
   const localDisabled = preparing || !!analyserInfo?.prerequisite;
+  const selection = useToolSelection(launch.workspace, cloudTools, cloudScope);
+  // Left as it was, the platform decides, as it always has, even when nothing
+  // was preselected. Emptied by the reader, it is a run of no tools: no run.
+  const nothingChosen = selection.edited && selection.selected.length === 0;
   return (
     <Dialog title={`Analyser ${launch.workspace.name} ?`} close={close}>
       <dl className="launch-target">
@@ -171,12 +188,22 @@ export function AnalysisLaunch({
             devis. Vous confirmez les CTU avant le lancement.
           </p>
           {org ? (
-            <button
-              disabled={preparing}
-              onClick={() => void runAnalysis("cloud")}
-            >
-              Envoyer le dossier et calculer le devis · {org}
-            </button>
+            <>
+              <CloudToolPicker
+                tools={cloudTools}
+                plans={cloudPlans}
+                selection={selection}
+                disabled={preparing}
+              />
+              <button
+                disabled={preparing || nothingChosen}
+                onClick={() =>
+                  void runAnalysis("cloud", undefined, selection.request)
+                }
+              >
+                Envoyer le dossier et calculer le devis · {org}
+              </button>
+            </>
           ) : (
             <p className="muted">
               Une connexion et une organisation sont nécessaires.{" "}
