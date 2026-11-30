@@ -36,8 +36,8 @@ DATASETS = [
      "2 warnings - StackBufferOverflow on 'tab' (size 8) line 10, UninitializedLocalRead line 12"),
     ("DS07 - unsupported input", "DS07_invalid.txt",
      "0 result, status 'Terminée avec avertissements', the output quotes 'Unsupported input file type'"),
-    ("CoreTrace account", "Use your own Google account to sign in to CoreTrace.",
-     "Needed for F23 and F24 only. F23 is free. F24 requires enough CTU for the quote shown before launch. The reference run returned 24 results and used 3 204 CTU."),
+    ("CoreTrace account", "Use your own Google account to sign in to CoreTrace. There is nothing to create beforehand: the CoreTrace account is created the first time you sign in.",
+     "Needed for F23 and F24 only. F23 is free. A new account is created with enough CTU to run F24; nothing is debited before you confirm the quote shown before launch."),
 ]
 
 GETTING_STARTED = [
@@ -190,13 +190,13 @@ S = [
  DONE),
 ("F23", "Sign in to CoreTrace", CRIT,
  "Connect the application to a CoreTrace account.",
- "The application is running with an internet connection. A CoreTrace account (see 'CoreTrace account' in the Info & Access tab).",
- "1. Click 'Se connecter' at the bottom of the left menu\n2. In your own browser (not in the noVNC page), open the address shown in the dialog\n3. Sign in with the CoreTrace account and approve the code\n4. Come back to the application and click 'Accueil'",
+ "The application is running with an internet connection. A Google account is enough: there is nothing to create beforehand, the CoreTrace account is created the first time you sign in with it (see 'CoreTrace account' in the Info & Access tab).",
+ "1. Click 'Se connecter' at the bottom of the left menu\n2. In your own browser (not in the noVNC page), open the address shown in the dialog\n3. Sign in with your Google account and approve the code\n4. Come back to the application and click 'Accueil'",
  "The dialog closes on its own once the code is approved, with no error message. The bottom of the left menu shows the account's e-mail address and its organisation instead of 'Se connecter'. The 'Accueil' page shows 'Votre organisation' with three figures: 'CTU disponibles', 'Consommation de la période' and 'Plan actuel'. 'Analyses' in the left menu shows a counter.",
  DONE),
 ("F24", "Analyse the folder in the cloud", CRIT,
  "Run the analysis on the CoreTrace platform and read its result in the application.",
- "Signed in (F23) and the workspace is open (F3). The run is billed to the account: about 3 200 CTU.",
+ "Signed in (F23) and the workspace is open (F3). The run is billed to the account. A new account is created with enough CTU to run this scenario; the 'CTU disponibles' figure of the 'Accueil' page (F23) must cover the quote displayed at step 3, before anything is debited. If it does not, do not launch the analysis: record the scenario as not run, with the quote and the balance.",
  "1. Click DS01_stack_overflow.c in the file tree\n2. Click the red 'Analyser' button above the editor, then 'Dans le cloud'\n3. Wait for the quote at the bottom right (up to 30 s) and click 'Lancer l'analyse'\n4. Wait for 'Analyse terminée' (up to 2 min) and click 'Voir les résultats'",
  "After step 2 the bottom bar reads 'Vérification par la plateforme'. After step 3 a box reads '<n> CTU seront débités' and 'Rien n'a encore été débité pour cette analyse.', with the buttons 'Lancer l'analyse' and 'Refuser'; once launched the bottom bar reads 'Analyse en cours dans le cloud'. After step 4 a page titled 'workspace' carries the badge 'Problèmes détectés', the line '<n> CTU facturés · <n> s · 3 / 3 outils terminés' and 'Résultats 24'. Under 'ERREURS · 6' the first finding is DS01_stack_overflow.c:12, rule arrayIndexOutOfBounds, tagged 'cloud': \"Array 'buf[16]' accessed at index 32, which is out of bounds.\" The billed amount is not higher than the quote. The counter next to 'Analyses' in the left menu has grown by one.",
  DONE),
@@ -252,7 +252,7 @@ NOTES = [
     "The whole plan runs in the Docker image in appendices/docker, on Linux with default Docker UID mapping, macOS or Windows. No scenario depends on the tester's operating system.",
     "Local analysis uses ctrace v0.85.0, installed in the image at /opt/coretrace/bin/ctrace, with clang 20. Do not use ctrace v0.74.0: the application cannot read the report that version writes ('Format de rapport non reconnu').",
     "Only the stack analyser built into ctrace runs. cppcheck, tscancode, ikos and flawfinder are not installed in the image; the application lists them as missing (scenario F9).",
-    "F23 and F24 require a CoreTrace account. Without one, record both as account required. Only a confirmed cloud run in F24 spends CTU. Out of scope: connected repositories, organisation dashboards and automatic updates.",
+    "F23 and F24 require a CoreTrace account, created at the first sign-in with a Google account. Without a Google account, record both as account required. Only a confirmed cloud run in F24 spends CTU. Out of scope: connected repositories, organisation dashboards and automatic updates.",
     "A scenario is validated when every expected result is obtained with no blocking or critical anomaly. Report anything else in the Feedback column of the test plan.",
 ]
 for i, line in enumerate(NOTES):
