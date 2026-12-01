@@ -2,8 +2,11 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useId,
+  useMemo,
   useRef,
   useState,
+  useLayoutEffect,
 } from "react";
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
@@ -26,13 +29,14 @@ import {
 import { desktop, errorMessage } from "../bridge";
 import { isLocalSource } from "../launch";
 import { Dialog, useConfirm } from "../components/Dialog";
-import type { Document, FileEntry, Workspace } from "../types";
+import type { Document, Workspace } from "../types";
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 loader.config({ monaco });
 interface Tab extends Document {
   path: string;
-  draft: string;
+  dirty: boolean;
+  conflict?: boolean;
 }
 export interface EditorHandle {
   open: (path: string, line?: number) => Promise<void>;
@@ -41,6 +45,8 @@ export interface EditorHandle {
 }
 interface Props {
   workspace: Workspace;
+  visible?: boolean;
+  onReady?: () => void;
   dirtyChanged: (dirty: boolean) => void;
   run: (path?: string) => void;
   /** Every folder open now, so the explorer shows them all at once. */
@@ -79,10 +85,27 @@ const language = (path: string) =>
     toml: "ini",
   })[path.split(".").pop() ?? ""] ?? "plaintext";
 
+function tabLabel(path: string, paths: string[]): string {
+  const segments = path.split("/");
+  for (let length = 1; length <= segments.length; length++) {
+    const suffix = segments.slice(-length).join("/");
+    if (
+      paths.every(
+        (other) =>
+          other === path || (!other.endsWith(`/${suffix}`) && other !== suffix),
+      )
+    ) {
+      return suffix;
+    }
+  }
+  return path;
+}
+
 function Tree({
   workspace,
   path = "",
   depth = 0,
+  groupId,
   select,
   selected,
   refresh,
@@ -90,20 +113,46 @@ function Tree({
   workspace: Workspace;
   path?: string;
   depth?: number;
+  groupId?: string;
   select: (path: string) => void;
   selected: string;
   refresh: number;
 }) {
-  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [page, setPage] = useState<{
+    offset: number;
+    listing: Awaited<ReturnType<typeof desktop.files>>;
+  }>();
+  const [request, setRequest] = useState({ offset: 0 });
+  const { offset } = request;
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
+  const branch = useRef<HTMLDivElement>(null);
+  const treeId = useId();
+  const listing = page?.listing;
+  const displayedOffset = page?.offset ?? 0;
+  useLayoutEffect(() => {
+    const tree = branch.current?.closest<HTMLElement>('[role="tree"]');
+    if (!tree) return;
+    if (!tree.querySelector('[role="treeitem"][tabindex="0"]')) {
+      const first = tree.querySelector<HTMLElement>('[role="treeitem"]');
+      if (first) first.tabIndex = 0;
+    }
+    tree.tabIndex = tree.querySelector('[role="treeitem"]') ? -1 : 0;
+  });
   useEffect(() => {
     let active = true;
     setError("");
     void desktop
-      .files(workspace.id, path)
+      .files(workspace.id, path, offset)
       .then((files) => {
-        if (active) setEntries(files);
+        if (!active) return;
+        if (offset > 0 && !files.entries.length) {
+          setRequest({
+            offset: Math.max(0, Math.floor((files.total - 1) / 100) * 100),
+          });
+          return;
+        }
+        setPage({ offset, listing: files });
       })
       .catch((e) => {
         if (active) setError(errorMessage(e));
@@ -111,18 +160,97 @@ function Tree({
     return () => {
       active = false;
     };
-  }, [workspace.id, path, refresh]);
+  }, [workspace.id, path, refresh, request]);
   return (
-    <div role="group">
-      {error && <p className="error small">{error}</p>}
-      {entries.map((entry) => (
-        <div key={entry.path}>
+    <div
+      id={groupId}
+      ref={branch}
+      role={depth ? "group" : "tree"}
+      aria-label={depth ? undefined : workspace.name}
+      tabIndex={depth ? undefined : 0}
+      onFocus={
+        depth
+          ? undefined
+          : (event) => {
+              const item = (event.target as HTMLElement).closest<HTMLElement>(
+                '[role="treeitem"]',
+              );
+              if (!item) return;
+              const previous = event.currentTarget.querySelector<HTMLElement>(
+                '[role="treeitem"][tabindex="0"]',
+              );
+              if (previous) previous.tabIndex = -1;
+              item.tabIndex = 0;
+            }
+      }
+      onKeyDown={
+        depth
+          ? undefined
+          : (event) => {
+              const items = [
+                ...event.currentTarget.querySelectorAll<HTMLElement>(
+                  '[role="treeitem"]',
+                ),
+              ];
+              const target = event.target as HTMLElement;
+              const index = items.indexOf(target);
+              const next =
+                event.key === "ArrowDown"
+                  ? items[index + 1]
+                  : event.key === "ArrowUp"
+                    ? items[index - 1]
+                    : event.key === "Home"
+                      ? items[0]
+                      : event.key === "End"
+                        ? items.at(-1)
+                        : undefined;
+              if (next) {
+                event.preventDefault();
+                next.focus();
+              }
+            }
+      }
+    >
+      {error && (
+        <p className="error small" role="alert">
+          {error}
+        </p>
+      )}
+      {listing?.entries.map((entry, index) => (
+        <div key={entry.path} role="none">
           <button
+            role="treeitem"
+            tabIndex={-1}
+            aria-selected={selected === entry.path}
+            aria-level={depth + 1}
+            aria-owns={
+              expanded.has(entry.path) ? `${treeId}-${index}` : undefined
+            }
             className={`tree-row ${selected === entry.path ? "selected" : ""}`}
             style={{ paddingLeft: 12 + depth * 14 }}
             aria-expanded={
               entry.directory ? expanded.has(entry.path) : undefined
             }
+            onKeyDown={(event) => {
+              const row = event.currentTarget;
+              if (event.key === "ArrowRight" && entry.directory) {
+                event.preventDefault();
+                if (!expanded.has(entry.path)) row.click();
+                else
+                  row.nextElementSibling
+                    ?.querySelector<HTMLElement>('[role="treeitem"]')
+                    ?.focus();
+              }
+              if (event.key === "ArrowLeft") {
+                event.preventDefault();
+                if (entry.directory && expanded.has(entry.path)) row.click();
+                else {
+                  const parent =
+                    row.closest('[role="group"]')?.previousElementSibling;
+                  if (parent instanceof HTMLElement) parent.focus();
+                }
+              }
+            }}
             onClick={() => {
               if (!entry.directory) {
                 select(entry.path);
@@ -157,6 +285,7 @@ function Tree({
             <Tree
               workspace={workspace}
               path={entry.path}
+              groupId={`${treeId}-${index}`}
               depth={depth + 1}
               select={select}
               selected={selected}
@@ -165,6 +294,49 @@ function Tree({
           )}
         </div>
       ))}
+      {!!listing && listing.total > 100 && (
+        <div className="inline tree-pagination">
+          <button
+            role="treeitem"
+            tabIndex={-1}
+            aria-disabled={
+              displayedOffset === 0 || (offset !== displayedOffset && !error)
+            }
+            onClick={() => {
+              if (
+                displayedOffset > 0 &&
+                (offset === displayedOffset || error)
+              ) {
+                setRequest({ offset: displayedOffset - 100 });
+              }
+            }}
+          >
+            Précédent
+          </button>
+          <span role="status">
+            {displayedOffset + 1}–{displayedOffset + listing.entries.length} /{" "}
+            {listing.total}
+          </span>
+          <button
+            role="treeitem"
+            tabIndex={-1}
+            aria-disabled={
+              displayedOffset + listing.entries.length >= listing.total ||
+              (offset !== displayedOffset && !error)
+            }
+            onClick={() => {
+              if (
+                displayedOffset + listing.entries.length < listing.total &&
+                (offset === displayedOffset || error)
+              ) {
+                setRequest({ offset: displayedOffset + 100 });
+              }
+            }}
+          >
+            Suivant
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -173,6 +345,8 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
   function WorkspaceEditor(
     {
       workspace,
+      visible = true,
+      onReady,
       workspaces,
       openIn,
       dirtyChanged,
@@ -185,25 +359,76 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     ref,
   ) {
     const [tabs, setTabs] = useState<Tab[]>([]);
+    const dirtyPaths = useRef(new Set<string>());
+    const savedVersions = useRef(new Map<string, number>());
+    const paths = tabs.map((tab) => tab.path);
+    const pathSignature = JSON.stringify(paths);
+    const tabLabels = useMemo(
+      () => new Map(paths.map((path) => [path, tabLabel(path, paths)])),
+      [pathSignature],
+    );
+    const modelPath = (path: string) =>
+      `file:///${workspace.id}/${path.split("/").map(encodeURIComponent).join("/")}`;
+    const getModel = (path: string) =>
+      monaco.editor.getModel(monaco.Uri.parse(modelPath(path)));
+    const modelPaths = useRef(new Set<string>());
+    useEffect(() => {
+      const current = new Set(paths.map(modelPath));
+      for (const uri of modelPaths.current) {
+        if (!current.has(uri))
+          monaco.editor?.getModel(monaco.Uri.parse(uri))?.dispose();
+      }
+      modelPaths.current = current;
+    }, [pathSignature]);
+    useEffect(
+      () => () => {
+        for (const uri of modelPaths.current)
+          monaco.editor?.getModel(monaco.Uri.parse(uri))?.dispose();
+      },
+      [],
+    );
+    const [explorerOpen, setExplorerOpen] = useState(true);
     const [active, setActive] = useState("");
     const [refresh, setRefresh] = useState(0);
     // Folders the reader has collapsed. With several open, a long tree pushes
     // the others off the screen.
     const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
     const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
+    const [recovery, setRecovery] = useState<{
+      path: string;
+      copyPath: string;
+      disk?: Document;
+    }>();
+    const [recovering, setRecovering] = useState(false);
+    const [recoveryError, setRecoveryError] = useState("");
+    const startRecovery = (path: string) => {
+      setRecoveryError("");
+      setRecovery({ path, copyPath: `${path}.draft` });
+    };
     // Finding a file by name. The listing is fetched the first time it is
     // asked for and kept for the life of this folder.
     const [quickOpen, setQuickOpen] = useState(false);
     const [indexError, setIndexError] = useState("");
-    const [allFiles, setAllFiles] = useState<string[] | null>(null);
+    const [allFiles, setAllFiles] = useState<Awaited<
+      ReturnType<typeof desktop.allFiles>
+    > | null>(null);
+    const quickId = useId();
+    const activeOption = useRef<HTMLButtonElement>(null);
     const [query, setQuery] = useState("");
     const [cursor, setCursor] = useState(0);
     const rootRef = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+    const listeners = useRef<monaco.IDisposable[]>([]);
+    const disposeListeners = () => {
+      for (const listener of listeners.current) listener.dispose();
+      listeners.current = [];
+    };
+    useLayoutEffect(() => () => disposeListeners(), []);
     const pendingLine = useRef<number | null>(null);
     const confirm = useConfirm();
     const tab = tabs.find((t) => t.path === active);
-    const dirty = tabs.some((t) => t.content !== t.draft);
+    const dirty = tabs.some((t) => t.dirty);
     const alive = useRef(true);
     useEffect(() => {
       alive.current = true;
@@ -211,26 +436,10 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
         alive.current = false;
       };
     }, []);
+    const callbacks = useRef({ tabsChanged, dirtyChanged, onReady });
+    callbacks.current = { tabsChanged, dirtyChanged, onReady };
     useEffect(() => {
-      dirtyChanged(dirty);
-    }, [dirty, dirtyChanged]);
-    // Which files are open, not what is in them: switching folders discards
-    // unsaved work by design, so drafts are never resurrected.
-    useEffect(() => {
-      tabsChanged?.(
-        tabs.map((t) => t.path),
-        active,
-      );
-    }, [tabs, active, tabsChanged]);
-    useEffect(() => {
-      const prevent = (event: BeforeUnloadEvent) => {
-        if (dirty) {
-          event.preventDefault();
-          event.returnValue = "";
-        }
-      };
-      window.addEventListener("beforeunload", prevent);
-      return () => window.removeEventListener("beforeunload", prevent);
+      callbacks.current.dirtyChanged(dirty);
     }, [dirty]);
     const openQuick = () => {
       setQuery("");
@@ -271,36 +480,44 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       window.addEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onKey);
     }, []);
-    const matches = (() => {
-      if (!allFiles) return [];
+    const matches = useMemo(() => {
+      if (!quickOpen || !visible || !allFiles) return [];
       const needle = query.trim().toLowerCase();
-      if (!needle) return allFiles.slice(0, 50);
+      if (!needle) return allFiles.paths.slice(0, 50);
       // A name that starts with the query beats one that merely contains it,
       // which beats a match only in the folder path.
       const score = (path: string) => {
         const name = path.split("/").pop()?.toLowerCase() ?? "";
-        if (name.startsWith(needle)) return 0;
-        if (name.includes(needle)) return 1;
-        if (path.toLowerCase().includes(needle)) return 2;
+        if (path.toLowerCase() === needle) return 0;
+        if (name.startsWith(needle)) return 1;
+        if (name.includes(needle)) return 2;
+        if (path.toLowerCase().includes(needle)) return 3;
         return -1;
       };
-      return allFiles
+      return allFiles.paths
         .map((path) => [score(path), path] as const)
         .filter(([rank]) => rank >= 0)
         .sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]))
         .slice(0, 50)
         .map(([, path]) => path);
-    })();
+    }, [quickOpen, visible, allFiles, query]);
+    useEffect(() => {
+      activeOption.current?.scrollIntoView?.({ block: "nearest" });
+    }, [cursor, matches]);
+    const directPath = query.trim().replaceAll("\\", "/");
     const chooseQuick = (path: string) => {
       setQuickOpen(false);
       void open(path).catch((e) => notify(errorMessage(e)));
     };
-    const reveal = (line: number) => {
-      editor.current?.revealLineInCenter(line);
-      editor.current?.setPosition({ lineNumber: line, column: 1 });
-      editor.current?.focus();
+    const reveal = (path: string, line: number) => {
+      const instance = editor.current;
+      if (!instance || instance.getModel() !== getModel(path)) return;
+      instance.revealLineInCenter(line);
+      instance.setPosition({ lineNumber: line, column: 1 });
+      instance.focus();
+      pendingLine.current = null;
     };
-    const open = async (path: string, line?: number) => {
+    const openFile = async (path: string, line?: number) => {
       // Native resolution is authoritative; never accept a report's absolute URI as a workspace path.
       if (!tabs.some((t) => t.path === path)) {
         const doc = await desktop.read(workspace.id, path);
@@ -308,69 +525,212 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
         setTabs((previous) =>
           previous.some((t) => t.path === path)
             ? previous
-            : [...previous, { ...doc, path, draft: doc.content }],
+            : [...previous, { ...doc, path, dirty: false }],
         );
       }
       setActive(path);
       if (line) {
         pendingLine.current = line;
-        if (active === path) reveal(line);
+        if (active === path && visible) {
+          reveal(path, line);
+        }
       }
     };
 
     // Reopen what was open in this folder. The content comes from disk, so a
     // file changed elsewhere since is the file that appears.
-    const restored = useRef(false);
+    const initialRestore = useRef(restore);
+    const restoreInFlight = useRef<Promise<void> | null>(null);
+    const [restoringTabs, setRestoringTabs] = useState(
+      !!initialRestore.current?.paths.length,
+    );
     useEffect(() => {
-      if (restored.current || !restore?.paths.length) return;
-      restored.current = true;
-      void (async () => {
-        for (const path of restore.paths) {
-          try {
-            await open(path);
-          } catch {
-            // A file deleted or renamed since simply does not come back.
+      if (!restoreInFlight.current) {
+        restoreInFlight.current = (async () => {
+          const saved = initialRestore.current;
+          if (!saved) return;
+          let last = "";
+          for (const path of saved.paths) {
+            try {
+              await openFile(path);
+              last = path;
+            } catch {
+              // Missing files are skipped, including a missing previous active tab.
+            }
           }
-        }
-        if (restore.active) setActive(restore.active);
-      })();
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [restore]);
-    useEffect(() => {
-      if (pendingLine.current) {
-        const line = pendingLine.current;
-        pendingLine.current = null;
-        requestAnimationFrame(() => reveal(line));
+          if (
+            saved.active &&
+            saved.active !== last &&
+            saved.paths.includes(saved.active)
+          ) {
+            try {
+              await openFile(saved.active);
+            } catch {
+              // Keep the last successfully opened tab active.
+            }
+          }
+        })().finally(() => {
+          if (alive.current) setRestoringTabs(false);
+        });
       }
-    }, [active]);
-    const save = async () => {
-      if (!tab || saving) return;
+      callbacks.current.onReady?.();
+    }, []);
+    useEffect(() => {
+      if (!restoringTabs) callbacks.current.tabsChanged?.(paths, active);
+    }, [pathSignature, active, restoringTabs]);
+    const open = async (path: string, line?: number) => {
+      if (restoreInFlight.current) await restoreInFlight.current;
+      await openFile(path, line);
+    };
+    useEffect(() => {
+      if (visible && pendingLine.current) {
+        const line = pendingLine.current;
+        requestAnimationFrame(() => {
+          if (pendingLine.current === line && activePath.current === active)
+            reveal(active, line);
+        });
+      }
+    }, [active, visible]);
+    const persist = async (target: Tab) => {
+      if (savingRef.current)
+        throw new Error("Un enregistrement est déjà en cours.");
+      savingRef.current = true;
       setSaving(true);
       try {
+        const model = getModel(target.path);
+        const version = model?.getAlternativeVersionId();
         const result = await desktop.save(
           workspace.id,
-          tab.path,
-          tab.draft,
-          tab.revision,
+          target.path,
+          model?.getValue() ?? target.content,
+          target.revision,
         );
-        if (alive.current)
+        if (alive.current) {
+          const dirty = model?.getAlternativeVersionId() !== version;
+          if (version !== undefined)
+            savedVersions.current.set(target.path, version);
+          if (dirty) dirtyPaths.current.add(target.path);
+          else dirtyPaths.current.delete(target.path);
           setTabs((previous) =>
             previous.map((t) =>
-              t.path === tab.path
-                ? { ...t, content: result.content, revision: result.revision }
+              t.path === target.path
+                ? { ...t, ...result, conflict: false, dirty }
                 : t,
             ),
           );
-      } catch (e) {
-        notify(errorMessage(e));
+        }
+      } catch (error) {
+        if (
+          errorMessage(error).includes("FILE_CONFLICT") ||
+          /File changed (on disk|while saving)/.test(errorMessage(error))
+        ) {
+          setTabs((previous) =>
+            previous.map((t) =>
+              t.path === target.path ? { ...t, conflict: true } : t,
+            ),
+          );
+          setActive(target.path);
+        }
+        throw error;
       } finally {
+        savingRef.current = false;
         if (alive.current) setSaving(false);
+      }
+    };
+    const save = async () => {
+      if (!tab?.dirty || savingRef.current) return;
+      try {
+        await persist(tab);
+      } catch (e) {
+        notify(errorMessage(e).replace("FILE_CONFLICT: ", ""));
+      }
+    };
+    const recover = async (action: "compare" | "copy" | "reload") => {
+      if (!recovery || recovering) return;
+      const target = tabs.find((t) => t.path === recovery.path);
+      if (!target) return;
+      setRecovering(true);
+      setRecoveryError("");
+      try {
+        if (action === "copy") {
+          await desktop.saveCopy(
+            workspace.id,
+            recovery.copyPath.trim().replaceAll("\\", "/"),
+            getModel(target.path)?.getValue() ?? target.content,
+          );
+          setRefresh((old) => old + 1);
+          setAllFiles(null);
+          setRecovery(undefined);
+          notify("Copie du brouillon enregistrée.");
+        } else {
+          const disk = await desktop.read(workspace.id, target.path);
+          if (action === "compare") {
+            setRecovery({ ...recovery, disk });
+          } else {
+            const model = getModel(target.path);
+            if (model) {
+              model.setValue(disk.content);
+              savedVersions.current.set(
+                target.path,
+                model.getAlternativeVersionId(),
+              );
+            }
+            dirtyPaths.current.delete(target.path);
+            setTabs((old) =>
+              old.map((t) =>
+                t.path === target.path
+                  ? { ...t, ...disk, dirty: false, conflict: false }
+                  : t,
+              ),
+            );
+            setRecovery(undefined);
+          }
+        }
+      } catch (error) {
+        setRecoveryError(errorMessage(error));
+      } finally {
+        setRecovering(false);
       }
     };
     const saveRef = useRef(save);
     saveRef.current = save;
+    const activePath = useRef(active);
+    activePath.current = active;
+    const trackModel = (instance: monaco.editor.IStandaloneCodeEditor) => {
+      disposeListeners();
+      const checkpoint = () => {
+        const path = activePath.current;
+        const model = instance.getModel();
+        if (
+          path &&
+          model &&
+          model === getModel(path) &&
+          !savedVersions.current.has(path)
+        ) {
+          savedVersions.current.set(path, model.getAlternativeVersionId());
+        }
+      };
+      checkpoint();
+      listeners.current = [
+        instance.onDidChangeModel(checkpoint),
+        instance.onDidChangeModelContent(() => {
+          const path = activePath.current;
+          const model = instance.getModel();
+          if (!model || !path || model !== getModel(path)) return;
+          const dirty =
+            model.getAlternativeVersionId() !== savedVersions.current.get(path);
+          if (dirty === dirtyPaths.current.has(path)) return;
+          if (dirty) dirtyPaths.current.add(path);
+          else dirtyPaths.current.delete(path);
+          setTabs((previous) =>
+            previous.map((t) => (t.path === path ? { ...t, dirty } : t)),
+          );
+        }),
+      ];
+    };
     const mounted: OnMount = (instance) => {
       editor.current = instance;
+      trackModel(instance);
       instance.addCommand(
         monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
         () => void saveRef.current(),
@@ -378,15 +738,15 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () =>
         openQuickRef.current(),
       );
-      if (pendingLine.current) {
-        reveal(pendingLine.current);
-        pendingLine.current = null;
+      if (visible && pendingLine.current) {
+        reveal(activePath.current, pendingLine.current);
       }
     };
     const close = async (path: string) => {
-      const closing = tabs.find((t) => t.path === path)!;
+      const closing = tabs.find((t) => t.path === path);
+      if (!closing || savingRef.current) return;
       if (
-        closing.content !== closing.draft &&
+        closing.dirty &&
         !(await confirm(
           "Abandonner les modifications ?",
           `${path} contient des modifications non enregistrées.`,
@@ -394,96 +754,106 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
         ))
       )
         return;
+      savedVersions.current.delete(path);
+      dirtyPaths.current.delete(path);
       setTabs((previous) => previous.filter((t) => t.path !== path));
       if (active === path)
         setActive(tabs.find((t) => t.path !== path)?.path ?? "");
     };
     const saveDrafts = async (path?: string) => {
       for (const t of tabs) {
-        if ((path && t.path !== path) || t.content === t.draft) continue;
-        const result = await desktop.save(
-          workspace.id,
-          t.path,
-          t.draft,
-          t.revision,
-        );
-        if (!alive.current) return;
-        setTabs((previous) =>
-          previous.map((x) =>
-            x.path === t.path
-              ? { ...x, content: result.content, revision: result.revision }
-              : x,
-          ),
-        );
+        if ((path && t.path !== path) || !t.dirty) continue;
+        await persist(t);
       }
     };
     useImperativeHandle(ref, () => ({
       open,
       hasDrafts: (path) =>
-        tabs.some((t) => (!path || t.path === path) && t.content !== t.draft),
+        path ? dirtyPaths.current.has(path) : dirtyPaths.current.size > 0,
       saveDrafts,
     }));
     return (
-      <div className="ide" ref={rootRef}>
-        <aside className="file-explorer">
-          {/* Every open folder, not only the one being edited: closing the
-              others out of sight was the part that felt unlike an editor. */}
-          {(workspaces?.length ? workspaces : [workspace]).map((w) => (
-            <section key={w.id} className="explorer-root">
-              <div className="explorer-heading">
-                <button
-                  className="explorer-toggle"
-                  aria-expanded={!collapsed[w.id]}
-                  aria-label={`${collapsed[w.id] ? "Déplier" : "Replier"} ${w.name}`}
-                  onClick={() =>
-                    setCollapsed((all) => ({ ...all, [w.id]: !all[w.id] }))
-                  }
-                >
-                  {collapsed[w.id] ? (
-                    <ChevronRight size={14} />
-                  ) : (
-                    <ChevronDown size={14} />
-                  )}
-                  <span
-                    className={w.id === workspace.id ? "current" : undefined}
-                  >
-                    <FolderOpen size={14} />
-                    <span className="explorer-name">{w.name}</span>
-                  </span>
-                </button>
-                {w.id === workspace.id && (
+      <div
+        className={`ide ${explorerOpen ? "" : "explorer-closed"}`}
+        ref={rootRef}
+      >
+        <aside
+          className="file-explorer"
+          id={`${quickId}-explorer`}
+          hidden={!explorerOpen}
+        >
+          {visible &&
+            explorerOpen &&
+            (workspaces?.length ? workspaces : [workspace]).map((w) => (
+              <section key={w.id} className="explorer-root">
+                <div className="explorer-heading">
                   <button
-                    className="icon"
-                    aria-label="Actualiser les fichiers"
-                    onClick={() => {
-                      setAllFiles(null);
-                      setIndexError("");
-                      setRefresh((n) => n + 1);
-                    }}
-                  >
-                    <RefreshCw size={14} />
-                  </button>
-                )}
-              </div>
-              {!collapsed[w.id] && (
-                <Tree
-                  workspace={w}
-                  select={(path) => {
-                    if (w.id === workspace.id) {
-                      void open(path).catch((e) => notify(errorMessage(e)));
-                    } else {
-                      openIn?.(w.id, path);
+                    className="explorer-toggle"
+                    aria-expanded={!collapsed[w.id]}
+                    aria-label={`${collapsed[w.id] ? "Déplier" : "Replier"} ${w.name}`}
+                    onClick={() =>
+                      setCollapsed((all) => ({ ...all, [w.id]: !all[w.id] }))
                     }
-                  }}
-                  selected={w.id === workspace.id ? active : ""}
-                  refresh={refresh}
-                />
-              )}
-            </section>
-          ))}
+                  >
+                    {collapsed[w.id] ? (
+                      <ChevronRight size={14} />
+                    ) : (
+                      <ChevronDown size={14} />
+                    )}
+                    <span
+                      className={w.id === workspace.id ? "current" : undefined}
+                    >
+                      <FolderOpen size={14} />
+                      <span className="explorer-name">{w.name}</span>
+                    </span>
+                  </button>
+                  {w.id === workspace.id && (
+                    <button
+                      className="icon"
+                      aria-label="Actualiser les fichiers"
+                      onClick={() => {
+                        setAllFiles(null);
+                        setIndexError("");
+                        setRefresh((n) => n + 1);
+                      }}
+                    >
+                      <RefreshCw size={14} />
+                    </button>
+                  )}
+                </div>
+                {!collapsed[w.id] && (
+                  <Tree
+                    workspace={w}
+                    select={(path) => {
+                      if (w.id === workspace.id) {
+                        void open(path).catch((e) => notify(errorMessage(e)));
+                      } else {
+                        openIn?.(w.id, path);
+                      }
+                    }}
+                    selected={w.id === workspace.id ? active : ""}
+                    refresh={refresh}
+                  />
+                )}
+              </section>
+            ))}
         </aside>
         <section className="editor-area">
           <div className="editor-toolbar workspace-toolbar">
+            <button
+              type="button"
+              className="icon"
+              aria-expanded={explorerOpen}
+              aria-controls={`${quickId}-explorer`}
+              aria-label={
+                explorerOpen
+                  ? "Masquer l’explorateur"
+                  : "Afficher l’explorateur"
+              }
+              onClick={() => setExplorerOpen((open) => !open)}
+            >
+              <FolderOpen size={16} />
+            </button>
             <span title={workspace.path}>{workspace.name}</span>
             <button
               className="primary"
@@ -534,9 +904,14 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   onClick={() => setActive(t.path)}
                 >
                   <FileCode2 size={14} />
-                  {t.path.split("/").pop()}
-                  {t.content !== t.draft && (
+                  {tabLabels.get(t.path)}
+                  {t.dirty && (
                     <span className="dirty-dot" aria-label="Modifié" />
+                  )}
+                  {t.conflict && (
+                    <span className="error" aria-label="Conflit">
+                      !
+                    </span>
                   )}
                 </button>
                 <button
@@ -555,7 +930,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 <span title={tab.path}>{tab.path}</span>
                 <div className="inline">
                   <button
-                    disabled={saving || tab.content === tab.draft}
+                    disabled={saving || !tab.dirty}
                     onClick={() => void save()}
                   >
                     <Save size={14} />
@@ -563,19 +938,24 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   </button>
                 </div>
               </div>
+              {tab.conflict && (
+                <div className="notice inline">
+                  <span>
+                    Le fichier a changé sur le disque. Votre brouillon est
+                    conservé.
+                  </span>
+                  <button onClick={() => startRecovery(tab.path)}>
+                    Résoudre le conflit
+                  </button>
+                </div>
+              )}
               <Editor
-                path={`${workspace.id}/${tab.path}`}
+                path={modelPath(tab.path)}
                 language={language(tab.path)}
-                value={tab.draft}
+                defaultValue={tab.content}
+                keepCurrentModel
                 theme="vs-dark"
                 onMount={mounted}
-                onChange={(value) =>
-                  setTabs((previous) =>
-                    previous.map((t) =>
-                      t.path === active ? { ...t, draft: value ?? "" } : t,
-                    ),
-                  )
-                }
                 options={{
                   automaticLayout: true,
                   fontSize: 13,
@@ -605,14 +985,86 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
             </div>
           )}
         </section>
-        {quickOpen && (
+        {visible && recovery && (
+          <Dialog
+            title="Résoudre le conflit"
+            close={() => {
+              if (!recovering) setRecovery(undefined);
+            }}
+          >
+            <p>{recovery.path}</p>
+            {recoveryError && (
+              <p className="error" role="alert">
+                {recoveryError}
+              </p>
+            )}
+            {recovery.disk && (
+              <div className="conflict-comparison">
+                <label>
+                  Sur le disque
+                  <textarea readOnly value={recovery.disk.content} />
+                </label>
+                <label>
+                  Votre brouillon
+                  <textarea
+                    readOnly
+                    value={getModel(recovery.path)?.getValue() ?? ""}
+                  />
+                </label>
+              </div>
+            )}
+            <label>
+              Chemin relatif de la copie
+              <input
+                value={recovery.copyPath}
+                onChange={(event) => {
+                  setRecovery({ ...recovery, copyPath: event.target.value });
+                }}
+              />
+            </label>
+            <footer>
+              <button
+                disabled={recovering}
+                onClick={() => setRecovery(undefined)}
+              >
+                Annuler
+              </button>
+              <button
+                disabled={recovering}
+                onClick={() => void recover("compare")}
+              >
+                Comparer
+              </button>
+              <button
+                disabled={recovering || !recovery.copyPath.trim()}
+                onClick={() => void recover("copy")}
+              >
+                Enregistrer une copie
+              </button>
+              <button
+                disabled={recovering}
+                onClick={() => void recover("reload")}
+              >
+                Recharger et abandonner le brouillon
+              </button>
+            </footer>
+          </Dialog>
+        )}
+        {quickOpen && visible && (
           <Dialog title="Ouvrir un fichier" close={() => setQuickOpen(false)}>
             <label className="search">
               <Search size={15} />
               <input
                 // biome-ignore lint/a11y/noAutofocus: the dialog exists to be typed into
                 autoFocus
+                role="combobox"
                 aria-label="Nom du fichier"
+                aria-controls={quickId}
+                aria-expanded="true"
+                aria-autocomplete="list"
+                aria-activedescendant={
+                  matches[cursor] ? `${quickId}-${cursor}` : undefined
+                }
                 placeholder="Nom ou chemin…"
                 value={query}
                 onChange={(e) => {
@@ -622,13 +1074,18 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
-                    setCursor((c) => Math.min(c + 1, matches.length - 1));
+                    setCursor((c) =>
+                      Math.max(0, Math.min(c + 1, matches.length - 1)),
+                    );
                   } else if (e.key === "ArrowUp") {
                     e.preventDefault();
                     setCursor((c) => Math.max(c - 1, 0));
-                  } else if (e.key === "Enter" && matches[cursor]) {
+                  } else if (
+                    e.key === "Enter" &&
+                    (matches[cursor] || directPath)
+                  ) {
                     e.preventDefault();
-                    chooseQuick(matches[cursor]);
+                    chooseQuick(matches[cursor] ?? directPath);
                   }
                 }}
               />
@@ -648,7 +1105,22 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 </button>
               )}
             </label>
-            <div className="quick-open" role="listbox" aria-label="Fichiers">
+            {allFiles?.partial && (
+              <p role="status" className="muted small">
+                Index partiel. Vous pouvez ouvrir un chemin relatif directement.
+              </p>
+            )}
+            {directPath && !matches.includes(directPath) && (
+              <button onClick={() => chooseQuick(directPath)}>
+                Ouvrir {directPath}
+              </button>
+            )}
+            <div
+              id={quickId}
+              className="quick-open"
+              role="listbox"
+              aria-label="Fichiers"
+            >
               {indexError ? (
                 <p role="alert">
                   {indexError}{" "}
@@ -664,6 +1136,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 matches.map((path, i) => (
                   <button
                     key={path}
+                    id={`${quickId}-${i}`}
+                    ref={i === cursor ? activeOption : undefined}
+                    tabIndex={-1}
                     role="option"
                     aria-selected={i === cursor}
                     className={i === cursor ? "selected" : ""}

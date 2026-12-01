@@ -32,6 +32,7 @@ pub fn run() {
             workspace::list_files,
             workspace::read_file,
             workspace::save_file,
+            workspace::save_file_copy,
             github::clone_repository,
             github::cancel_clone,
             github::clone_location,

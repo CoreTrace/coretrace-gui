@@ -74,27 +74,40 @@ pub fn workspaces(state: tauri::State<'_, WorkspaceState>) -> Result<Vec<Workspa
     Ok(state.0.lock().map_err(|e| e.to_string())?.clone())
 }
 
-/// Every file in the folder as a relative path, for finding one by name.
-/// Folders an analysis never reads are skipped, and the walk stops at a cap:
-/// a listing nobody can search is not worth the time to build.
-#[tauri::command]
-pub fn list_all_files(
-    state: tauri::State<'_, WorkspaceState>,
-    workspace_id: String,
-) -> Result<Vec<String>, String> {
-    collect_files(&root(&state, &workspace_id)?)
+#[derive(Serialize)]
+pub struct FileIndex {
+    paths: Vec<String>,
+    partial: bool,
 }
 
-fn collect_files(root: &Path) -> Result<Vec<String>, String> {
-    const CAP: usize = 20_000;
+#[tauri::command]
+pub async fn list_all_files(
+    state: tauri::State<'_, WorkspaceState>,
+    workspace_id: String,
+) -> Result<FileIndex, String> {
+    let root = root(&state, &workspace_id)?;
+    tauri::async_runtime::spawn_blocking(move || collect_files(&root))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn collect_files(root: &Path) -> Result<FileIndex, String> {
+    const CAP: usize = 100_000;
+    let mut partial = false;
     let mut found = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {
+            partial = true;
             continue;
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                partial = true;
+                continue;
+            };
             let Ok(kind) = entry.file_type() else {
+                partial = true;
                 continue;
             };
             let name = entry.file_name();
@@ -113,13 +126,19 @@ fn collect_files(root: &Path) -> Result<Vec<String>, String> {
                 found.push(relative.to_string_lossy().replace('\\', "/"));
                 if found.len() >= CAP {
                     found.sort();
-                    return Ok(found);
+                    return Ok(FileIndex {
+                        paths: found,
+                        partial: true,
+                    });
                 }
             }
         }
     }
     found.sort();
-    Ok(found)
+    Ok(FileIndex {
+        paths: found,
+        partial,
+    })
 }
 
 /// Writes the open folders down so the next session finds them.
@@ -211,13 +230,31 @@ pub async fn choose_workspace(
         None => Ok(None),
     }
 }
+#[derive(Serialize)]
+pub struct DirectoryPage {
+    entries: Vec<Entry>,
+    total: usize,
+}
+
 #[tauri::command]
-pub fn list_files(
+pub async fn list_files(
     state: tauri::State<'_, WorkspaceState>,
     workspace_id: String,
     path: String,
-) -> Result<Vec<Entry>, String> {
-    folder_entries(&root(&state, &workspace_id)?, &path)
+    offset: usize,
+) -> Result<DirectoryPage, String> {
+    let root = root(&state, &workspace_id)?;
+    tauri::async_runtime::spawn_blocking(move || directory_page(&root, &path, offset))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn directory_page(root: &Path, path: &str, offset: usize) -> Result<DirectoryPage, String> {
+    const PAGE_SIZE: usize = 100;
+    let entries = folder_entries(root, path)?;
+    let total = entries.len();
+    let entries = entries.into_iter().skip(offset).take(PAGE_SIZE).collect();
+    Ok(DirectoryPage { entries, total })
 }
 
 fn folder_entries(root: &Path, path: &str) -> Result<Vec<Entry>, String> {
@@ -233,9 +270,6 @@ fn folder_entries(root: &Path, path: &str) -> Result<Vec<Entry>, String> {
         {
             continue;
         }
-        if entries.len() >= 5000 {
-            return Err("Folder contains more than 5,000 entries; open a smaller folder".into());
-        }
         entries.push(Entry {
             path: entry
                 .path()
@@ -250,7 +284,8 @@ fn folder_entries(root: &Path, path: &str) -> Result<Vec<Entry>, String> {
     entries.sort_by(|a, b| {
         b.directory
             .cmp(&a.directory)
-            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
     });
     Ok(entries)
 }
@@ -276,14 +311,52 @@ pub fn save_file(
         &revision,
     )
 }
+#[tauri::command]
+pub fn save_file_copy(
+    state: tauri::State<'_, WorkspaceState>,
+    workspace_id: String,
+    path: String,
+    content: String,
+) -> Result<Document, String> {
+    save_copy(&root(&state, &workspace_id)?, &path, &content)
+}
+
+fn save_copy(root: &Path, relative: &str, content: &str) -> Result<Document, String> {
+    if content.len() > MAX_FILE as usize || content.contains('\0') {
+        return Err("Invalid or oversized text".into());
+    }
+    let path = Path::new(relative);
+    let name = path.file_name().ok_or("Choose a filename")?;
+    if is_restricted_entry_name(&name.to_string_lossy())
+        || path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err("Choose a workspace-relative filename".into());
+    }
+    let parent = path
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or("Missing parent folder")?;
+    let parent = resolve(root, parent)?;
+    let target = parent.join(name);
+    let mut temporary = tempfile::NamedTempFile::new_in(&parent).map_err(|e| e.to_string())?;
+    temporary
+        .write_all(content.as_bytes())
+        .map_err(|e| e.to_string())?;
+    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+    temporary
+        .persist_noclobber(&target)
+        .map_err(|e| e.to_string())?;
+    read(&target)
+}
+
 fn save(path: &Path, content: &str, revision: &str) -> Result<Document, String> {
     if content.len() > MAX_FILE as usize || content.contains('\0') {
         return Err("Invalid or oversized text".into());
     }
     if read(path)?.revision != revision {
-        return Err(
-            "File changed on disk. Reopen it before saving; your draft has been kept.".into(),
-        );
+        return Err("FILE_CONFLICT: File changed on disk; your draft has been kept.".into());
     }
     let permissions = fs::metadata(path).map_err(|e| e.to_string())?.permissions();
     if permissions.readonly() {
@@ -301,7 +374,7 @@ fn save(path: &Path, content: &str, revision: &str) -> Result<Document, String> 
         .map_err(|e| e.to_string())?;
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
     if read(path)?.revision != revision {
-        return Err("File changed while saving; your draft has been kept".into());
+        return Err("FILE_CONFLICT: File changed while saving; your draft has been kept.".into());
     }
     temporary.persist(path).map_err(|e| e.to_string())?;
     read(path)
@@ -310,6 +383,36 @@ fn save(path: &Path, content: &str, revision: &str) -> Result<Document, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pages_wide_directories_and_indexes_past_twenty_thousand_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for n in 0..20_001 {
+            fs::File::create(root.join(format!("file-{n:05}.c"))).unwrap();
+        }
+        let page = directory_page(&root, "", 20_000).unwrap();
+        assert_eq!(page.total, 20_001);
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].name, "file-20000.c");
+        let index = collect_files(&root).unwrap();
+        assert!(!index.partial);
+        assert_eq!(index.paths.len(), 20_001);
+        assert_eq!(index.paths.last().unwrap(), "file-20000.c");
+    }
+    #[test]
+    fn conflict_copy_cannot_replace_the_original_or_leave_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("main.c"), "original").unwrap();
+        assert!(save_copy(&root, "main.c", "draft").is_err());
+        assert!(save_copy(&root, "../outside.c", "draft").is_err());
+        assert!(save_copy(&root, "main.c:stream", "draft").is_err());
+        assert_eq!(fs::read_to_string(root.join("main.c")).unwrap(), "original");
+        assert_eq!(
+            save_copy(&root, "main.c.draft", "draft").unwrap().content,
+            "draft"
+        );
+    }
     #[test]
     fn save_preserves_external_changes_and_updates_revision() {
         let dir = tempfile::tempdir().unwrap();
@@ -366,7 +469,7 @@ mod tests {
         assert_eq!(src_names, ["main.c"]);
 
         assert_eq!(
-            collect_files(&root).unwrap(),
+            collect_files(&root).unwrap().paths,
             [".gitattributes", ".gitignore", "src/main.c"]
         );
     }

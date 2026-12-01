@@ -70,8 +70,12 @@ export const desktop = {
   cloneRepository: (repository: string, existingOnly = false) =>
     call<Workspace | null>("clone_repository", { repository, existingOnly }),
   cancelClone: () => call<void>("cancel_clone"),
-  files: (workspaceId: string, path = "") =>
-    call<FileEntry[]>("list_files", { workspaceId, path }),
+  files: (workspaceId: string, path = "", offset = 0) =>
+    call<{ entries: FileEntry[]; total: number }>("list_files", {
+      workspaceId,
+      path,
+      offset,
+    }),
   read: (workspaceId: string, path: string) =>
     call<Document>("read_file", { workspaceId, path }),
   save: (
@@ -80,6 +84,8 @@ export const desktop = {
     content: string,
     revision: string,
   ) => call<Document>("save_file", { workspaceId, path, content, revision }),
+  saveCopy: (workspaceId: string, path: string, content: string) =>
+    call<Document>("save_file_copy", { workspaceId, path, content }),
   analyserStatus: () => call<AnalyserStatus>("analyser_status"),
   installAnalyser: (version: string) =>
     call<string>("install_analyser", { version }),
@@ -100,7 +106,9 @@ export const desktop = {
     call<LocalResult>("analyse_local", { workspaceId, path }),
   /** Every file of the folder, relative, for finding one by name. */
   allFiles: (workspaceId: string) =>
-    call<string[]>("list_all_files", { workspaceId }),
+    call<{ paths: string[]; partial: boolean }>("list_all_files", {
+      workspaceId,
+    }),
   /** Which of ctrace's external tools this machine has. */
   probeTools: () => call<ToolStatus[]>("probe_tools"),
   /** Repositories already cloned here, as owner/name. */
