@@ -1073,6 +1073,36 @@ summary {
   gap: 10px;
   flex-shrink: 0;
 }
+.active-project {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+  font-weight: 600;
+}
+.active-project .folder-picker {
+  color: var(--text);
+  border-color: var(--line-hover);
+}
+.active-project > svg {
+  flex-shrink: 0;
+}
+.launch-target {
+  display: grid;
+  gap: 8px;
+}
+.launch-target > div {
+  display: grid;
+  grid-template-columns: minmax(75px, auto) minmax(0, 1fr);
+  gap: 8px;
+}
+.launch-target dt {
+  color: var(--muted);
+}
+.launch-target dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .workspace-toolbar {
   height: var(--workspace-header-height);
   padding-block: 0;

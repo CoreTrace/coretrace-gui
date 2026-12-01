@@ -855,6 +855,13 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
         path ? dirtyPaths.current.has(path) : dirtyPaths.current.size > 0,
       saveDrafts,
     }));
+    useEffect(() => {
+      if (visible && active) {
+        rootRef.current
+          ?.querySelector('[role="tab"][aria-selected="true"]')
+          ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      }
+    }, [active, visible]);
     return (
       <div
         className={`ide ${explorerOpen ? "" : "explorer-closed"}`}
@@ -897,9 +904,15 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                     )}
                     <span
                       className={w.id === workspace.id ? "current" : undefined}
+                      aria-current={w.id === workspace.id ? "true" : undefined}
                     >
                       <FolderOpen size={14} />
-                      <span className="explorer-name">{w.name}</span>
+                      <span className="explorer-name" title={w.path}>
+                        {w.name}
+                      </span>
+                      {w.id === workspace.id && (
+                        <span className="sr-only">Projet actif</span>
+                      )}
                     </span>
                   </button>
                   {w.id === workspace.id && (
@@ -949,7 +962,16 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
             >
               <FolderOpen size={16} />
             </button>
-            <span title={workspace.path}>{workspace.name}</span>
+            <div className="grow" />
+            <button
+              type="button"
+              disabled={saving || !tab?.dirty}
+              aria-keyshortcuts="Control+S Meta+S"
+              onClick={() => void save()}
+            >
+              <Save size={14} />
+              {saving ? "Enregistrement…" : "Enregistrer"}
+            </button>
             <button
               className="primary"
               disabled={busy || saving}
@@ -1021,18 +1043,6 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           </div>
           {tab ? (
             <>
-              <div className="editor-toolbar">
-                <span title={tab.path}>{tab.path}</span>
-                <div className="inline">
-                  <button
-                    disabled={saving || !tab.dirty}
-                    onClick={() => void save()}
-                  >
-                    <Save size={14} />
-                    {saving ? "Enregistrement…" : "Enregistrer"}
-                  </button>
-                </div>
-              </div>
               {tab.conflict && (
                 <div className="notice inline">
                   <span>

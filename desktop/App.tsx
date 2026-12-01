@@ -885,19 +885,27 @@ export default function App() {
           <div className="breadcrumbs">
             {page === "workspace" && workspace && (
               <>
-                {/* Several folders can be open; this is the one being edited. */}
-                <select
-                  aria-label="Dossier actif"
-                  className="folder-picker"
-                  value={workspace.id}
-                  onChange={(e) => void switchTo(e.target.value)}
-                >
-                  {workspaces.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </select>
+                <label className="active-project">
+                  <FolderOpen size={15} aria-hidden="true" />
+                  <span>Projet actif</span>
+                  <select
+                    aria-label="Dossier actif"
+                    className="folder-picker"
+                    title={workspace.path}
+                    value={workspace.id}
+                    onChange={(e) => void switchTo(e.target.value)}
+                  >
+                    {workspaces.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {workspaces.some(
+                          (other) => other.id !== w.id && other.name === w.name,
+                        )
+                          ? w.path
+                          : w.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button
                   className="text-button"
                   title="Ouvrir un autre dossier dans cet espace de travail"

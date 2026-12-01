@@ -2,7 +2,7 @@ import type { AnalyserStatus } from "../bridge";
 import { ToolCoverage } from "../components/ToolCoverage";
 import { Dialog } from "../components/Dialog";
 import { downloadSize } from "../launch";
-import type { ToolStatus, Workspace } from "../types";
+import type { Workspace } from "../types";
 
 export type LaunchTarget = { workspace: Workspace; file?: string };
 
@@ -45,7 +45,23 @@ export function AnalysisLaunch({
   const localDisabled = preparing || !!analyserInfo?.prerequisite;
   return (
     <Dialog title={`Analyser ${launch.workspace.name} ?`} close={close}>
-      <p className="path-value">{launch.workspace.path}</p>
+      <dl className="launch-target">
+        <div>
+          <dt>Projet</dt>
+          <dd className="path-value">{launch.workspace.path}</dd>
+        </div>
+        <div>
+          <dt>Périmètre</dt>
+          <dd>
+            Dossier entier
+            {launch.file && (
+              <>
+                , ou <code>{launch.file}</code> pour une analyse locale
+              </>
+            )}
+          </dd>
+        </div>
+      </dl>
       <section className="launch-options">
         <div>
           <h3>Sur cette machine</h3>
