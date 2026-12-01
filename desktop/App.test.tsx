@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   act,
   cleanup,
@@ -42,12 +42,14 @@ vi.mock("./features/WorkspaceEditor", () => ({
       dirtyChanged: (dirty: boolean) => void;
       workspace: Workspace;
       restore?: { paths: string[]; active: string };
+      onReady?: () => void;
       run: (path?: string) => void;
     },
     ref: React.Ref<{ open: (path: string, line: number) => Promise<void> }>,
   ) {
     const [modified, setModified] = useState(false);
     const draft = useRef(false);
+    useEffect(() => props.onReady?.(), []);
     useImperativeHandle(ref, () => ({
       open: editorOpen,
       saveDrafts: async () => {
@@ -558,7 +560,7 @@ it("can stop a cloud run from the footer while confirmation is pending", async (
   expect(screen.queryByRole("button", { name: "Annuler" })).toBeNull();
   status.mockResolvedValue({ phase: "cancelled", spent: true });
   await act(async () => finishConfirmation());
-  expect(await screen.findByText(/Analyse annulée/)).toBeDefined();
+  expect(await screen.findByText(/Analyse annulée\. Les CTU/)).toBeDefined();
 });
 
 it("opens a finding in its producing workspace and preserves the report on failure", async () => {

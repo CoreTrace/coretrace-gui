@@ -113,11 +113,25 @@ async fn matches_clone(path: &Path, url: &str) -> bool {
     else {
         return false;
     };
-    result.status.success()
+    if !(result.status.success()
         && String::from_utf8_lossy(&result.stdout)
             .trim()
             .trim_end_matches(".git")
-            .eq_ignore_ascii_case(url.trim_end_matches(".git"))
+            .eq_ignore_ascii_case(url.trim_end_matches(".git")))
+    {
+        return false;
+    }
+    if path.join(".git/coretrace-clone-complete").is_file() {
+        return true;
+    }
+    let mut head = Command::new("git");
+    #[cfg(windows)]
+    head.creation_flags(0x08000000);
+    head.current_dir(path)
+        .args(["rev-parse", "--verify", "HEAD^{commit}"])
+        .output()
+        .await
+        .is_ok_and(|o| o.status.success())
 }
 
 #[tauri::command]
@@ -148,11 +162,6 @@ pub async fn clone_repository(
     if existing_only == Some(true) {
         return Err("La copie locale est introuvable. Actualisez la liste des dépôts.".into());
     }
-    let staged = tempfile::Builder::new()
-        .prefix(".clonage-")
-        .tempdir_in(&parent)
-        .map_err(|e| e.to_string())?;
-    let checkout = staged.path().join("checkout");
     let (cancel, stopped) = oneshot::channel();
     {
         let mut active = clones.0.lock().map_err(|e| e.to_string())?;
@@ -161,6 +170,23 @@ pub async fn clone_repository(
         }
         *active = Some(cancel);
     }
+    staged_clone(&url, &parent, &destination, stopped).await?;
+    // A clone is a folder the reader opened; the next session should find it.
+    let workspace = activate(&state, destination)?;
+    crate::workspace::remember(&app, &state);
+    Ok(Some(workspace))
+}
+async fn staged_clone(
+    url: &str,
+    parent: &Path,
+    destination: &Path,
+    stopped: oneshot::Receiver<()>,
+) -> Result<(), String> {
+    let staged = tempfile::Builder::new()
+        .prefix(".clonage-")
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    let checkout = staged.path().join("checkout");
     let mut command = Command::new("git");
     command
         .args([
@@ -170,12 +196,12 @@ pub async fn clone_repository(
             "protocol.file.allow=never",
             "clone",
             "--",
-            &url,
+            url,
         ])
         .arg(&checkout)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .current_dir(&parent)
+        .current_dir(parent)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .kill_on_drop(true);
@@ -219,15 +245,49 @@ pub async fn clone_repository(
     if !status.success() {
         return Err(format!("Git clone failed. For private repositories, sign in with Git Credential Manager or gh auth setup-git first. {message}"));
     }
-    std::fs::rename(checkout, &destination).map_err(|e| e.to_string())?;
-    // A clone is a folder the reader opened; the next session should find it.
-    let workspace = activate(&state, destination)?;
-    crate::workspace::remember(&app, &state);
-    Ok(Some(workspace))
+    std::fs::write(checkout.join(".git").join("coretrace-clone-complete"), b"")
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(checkout, destination).map_err(|e| e.to_string())?;
+    Ok(())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn interrupted_clone_can_be_retried_without_publishing_a_partial_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = plain(temp.path().canonicalize().unwrap());
+        let target = parent.join("repo");
+        for _ in 0..2 {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/repo.git", server.local_addr().unwrap());
+            let (stop, stopped) = oneshot::channel();
+            let attempt = staged_clone(&url, &parent, &target, stopped);
+            let stop_after_connect = async move {
+                server.set_nonblocking(true).unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+                loop {
+                    if let Ok((connection, _)) = server.accept() {
+                        stop.send(()).unwrap();
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        drop(connection);
+                        break;
+                    }
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "git did not connect"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let (result, ()) = tokio::join!(attempt, stop_after_connect);
+            assert_eq!(result.unwrap_err(), "Clonage annulé.");
+            assert!(!target.exists());
+            assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
+        }
+    }
+
     #[test]
     fn accepts_only_github_repository_names() {
         assert_eq!(
