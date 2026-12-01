@@ -49,6 +49,20 @@ pub fn validate_base(value: &str) -> Result<String, String> {
     })
 }
 impl Cloud {
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        org: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        self.0.lock().await.request(method, path, org, body).await
+    }
+
+    pub(crate) async fn http(&self) -> Client {
+        self.0.lock().await.http().clone()
+    }
+
     pub fn new() -> Result<Self, String> {
         let base = validate_base(
             &std::env::var("CORETRACE_BASE_URL").unwrap_or_else(|_| DEFAULT_API_URL.into()),

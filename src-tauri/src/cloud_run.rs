@@ -1,4 +1,4 @@
-use crate::cloud::{Cloud, Session};
+use crate::cloud::Cloud;
 use crate::pack::{pack, Packed};
 use crate::workspace::{root, WorkspaceState};
 use chrono::{DateTime, Utc};
@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Where a cloud run has got to. The frontend polls this; the desktop pushes no
@@ -54,9 +54,9 @@ pub enum Phase {
 #[derive(Default, Debug)]
 pub struct RunState {
     running: AtomicBool,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     confirmed: AtomicBool,
-    phase: Mutex<Option<Phase>>,
+    phase: Arc<Mutex<Option<Phase>>>,
     archive: Mutex<Option<tempfile::TempDir>>,
 }
 
@@ -138,12 +138,12 @@ impl RunState {
 /// Authorises an upload, sends the archive to the presigned URL, and waits for
 /// the platform to verify it. Returns the input a job can reference.
 pub(crate) async fn upload(
-    session: &mut Session,
+    cloud: &Cloud,
     org: &str,
     packed: &Packed,
     state: Option<&RunState>,
 ) -> Result<String, String> {
-    let authorised = session
+    let authorised = cloud
         .request(
             Method::POST,
             "/uploads",
@@ -187,8 +187,9 @@ pub(crate) async fn upload(
     let archive = tokio::fs::File::open(&packed.path)
         .await
         .map_err(|e| format!("Cannot read the archive: {e}"))?;
-    let response = session
+    let response = cloud
         .http()
+        .await
         .put(put_url)
         .header("Content-Type", "application/zstd")
         .header("Content-Length", packed.size)
@@ -203,7 +204,7 @@ pub(crate) async fn upload(
         ));
     }
 
-    session
+    cloud
         .request(
             Method::POST,
             &format!("/uploads/{upload_id}/complete"),
@@ -218,7 +219,7 @@ pub(crate) async fn upload(
         state.set(Phase::Verifying);
     }
     for _ in 0..120 {
-        let status = session
+        let status = cloud
             .request(
                 Method::GET,
                 &format!("/uploads/{upload_id}"),
@@ -253,12 +254,12 @@ pub(crate) async fn upload(
 /// auto_confirm is never sent, so nothing is spent until the user approves.
 pub(crate) async fn start(
     state: &RunState,
-    session: &mut Session,
+    cloud: &Cloud,
     root: PathBuf,
     org: &str,
     tools: Vec<String>,
 ) -> Result<(), String> {
-    let outcome = run_until_quote(state, session, root, org, tools).await;
+    let outcome = run_until_quote(state, cloud, root, org, tools).await;
     if let Err(reason) = &outcome {
         if reason == "Cancelled" {
             state.set(Phase::Cancelled {
@@ -275,18 +276,26 @@ pub(crate) async fn start(
 
 async fn run_until_quote(
     state: &RunState,
-    session: &mut Session,
+    cloud: &Cloud,
     root: PathBuf,
     org: &str,
     tools: Vec<String>,
 ) -> Result<(), String> {
     state.set(Phase::Packing { files: 0, bytes: 0 });
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let archive = dir.path().join("workspace.tar.zst");
+    let pack_root = root.clone();
+    let cancel = Arc::clone(&state.cancel);
+    let phase = Arc::clone(&state.phase);
+    let (dir, packed) = tokio::task::spawn_blocking(move || {
+        let archive = dir.path().join("workspace.tar.zst");
+        let packed = pack(&pack_root, &archive, &cancel, &|files, bytes| {
+            *phase.lock().unwrap() = Some(Phase::Packing { files, bytes });
+        })?;
+        Ok::<_, String>((dir, packed))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     *state.archive.lock().unwrap() = Some(dir);
-    let packed = pack(&root, &archive, &state.cancel, &|files, bytes| {
-        state.set(Phase::Packing { files, bytes });
-    })?;
 
     if state.cancelled() {
         return Err("Cancelled".into());
@@ -295,7 +304,7 @@ async fn run_until_quote(
         files: packed.files,
         total: packed.size,
     });
-    let input = upload(session, org, &packed, Some(state)).await?;
+    let input = upload(cloud, org, &packed, Some(state)).await?;
 
     if state.cancelled() {
         return Err("Cancelled".into());
@@ -315,7 +324,7 @@ async fn run_until_quote(
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
-    let job = session
+    let job = cloud
         .request(Method::POST, "/jobs", Some(org), Some(body))
         .await?;
     let id = job["id"]
@@ -331,7 +340,7 @@ async fn run_until_quote(
         if state.cancelled() {
             return Err("Cancelled".into());
         }
-        let job = session
+        let job = cloud
             .request(Method::GET, &format!("/jobs/{id}"), Some(org), None)
             .await?;
         match job["status"].as_str().unwrap_or_default() {
@@ -387,7 +396,7 @@ fn parse_quote(job: &Value, id: String, org: &str) -> Result<Phase, String> {
 /// that spends CTU; nothing before it does.
 pub(crate) async fn confirm(
     state: &RunState,
-    session: &mut Session,
+    cloud: &Cloud,
     reviewed_job: &str,
 ) -> Result<(), String> {
     state.acquire()?;
@@ -401,7 +410,7 @@ pub(crate) async fn confirm(
         return Err("Cancelled".into());
     }
     state.set(Phase::Running { job: id.clone() });
-    if let Err(reason) = session
+    if let Err(reason) = cloud
         .request(
             Method::POST,
             &format!("/jobs/{id}/confirm"),
@@ -417,7 +426,7 @@ pub(crate) async fn confirm(
     }
     state.confirmed.store(true, Ordering::Release);
 
-    let outcome = follow_confirmed_job(state, session, &org, id).await;
+    let outcome = follow_confirmed_job(state, cloud, &org, id).await;
     if let Err(reason) = &outcome {
         if matches!(state.phase(), Phase::Running { .. }) {
             state.set(Phase::Failed {
@@ -430,19 +439,19 @@ pub(crate) async fn confirm(
 
 async fn follow_confirmed_job(
     state: &RunState,
-    session: &mut Session,
+    cloud: &Cloud,
     org: &str,
     id: String,
 ) -> Result<(), String> {
     for _ in 0..900 {
         if state.cancelled() {
-            let _ = session
+            let _ = cloud
                 .request(Method::POST, &format!("/jobs/{id}/cancel"), Some(org), None)
                 .await;
             state.set(Phase::Cancelled { spent: true });
             return Err("Cancelled".into());
         }
-        let job = session
+        let job = cloud
             .request(Method::GET, &format!("/jobs/{id}"), Some(org), None)
             .await?;
         // The statuses are preparing_input, quoting, awaiting_confirmation,
@@ -470,8 +479,7 @@ pub async fn cloud_run_start(
 ) -> Result<(), String> {
     let folder = root(&workspace, &workspace_id)?;
     let running = run.begin()?;
-    let mut session = cloud.0.lock().await;
-    let outcome = start(&run, &mut session, folder, &org, tools).await;
+    let outcome = start(&run, &cloud, folder, &org, tools).await;
     drop(running);
     outcome
 }
@@ -487,8 +495,7 @@ pub async fn cloud_run_confirm(
     run: tauri::State<'_, RunState>,
     job: String,
 ) -> Result<(), String> {
-    let mut session = cloud.0.lock().await;
-    confirm(&run, &mut session, &job).await
+    confirm(&run, &cloud, &job).await
 }
 
 /// Refuses a quote. While the run is packing, uploading or executing, a loop
@@ -497,7 +504,7 @@ pub async fn cloud_run_confirm(
 /// was spent: the confirmation is what spends.
 pub(crate) async fn refuse(
     state: &RunState,
-    session: &mut Session,
+    cloud: &Cloud,
     reviewed_job: &str,
 ) -> Result<(), String> {
     let Phase::Quoted { job, org, .. } = state.phase() else {
@@ -506,7 +513,7 @@ pub(crate) async fn refuse(
     if job != reviewed_job {
         return Ok(());
     }
-    session
+    cloud
         .request(
             Method::POST,
             &format!("/jobs/{job}/cancel"),
@@ -525,8 +532,7 @@ pub async fn cloud_run_cancel(
     job: Option<String>,
 ) -> Result<(), String> {
     if let Some(job) = job {
-        let mut session = cloud.0.lock().await;
-        return refuse(&run, &mut session, &job).await;
+        return refuse(&run, &cloud, &job).await;
     }
     run.request_cancel();
     Ok(())
@@ -535,6 +541,7 @@ pub async fn cloud_run_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud::Session;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::mpsc;
 
@@ -557,6 +564,13 @@ mod tests {
     }
 
     fn stub_platform(replies: Vec<(u16, &'static str)>) -> Stub {
+        stub_platform_with_put_gate(replies, None)
+    }
+
+    fn stub_platform_with_put_gate(
+        replies: Vec<(u16, &'static str)>,
+        put_gate: Option<mpsc::Receiver<()>>,
+    ) -> Stub {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let base = format!("http://{address}");
@@ -574,7 +588,7 @@ mod tests {
                 let mut first = String::new();
                 reader.read_line(&mut first).unwrap();
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
-                let _ = tx.send(path);
+                let _ = tx.send(path.clone());
                 let mut length = 0usize;
                 loop {
                     let mut line = String::new();
@@ -588,6 +602,11 @@ mod tests {
                 }
                 let mut body_in = vec![0u8; length];
                 let _ = reader.read_exact(&mut body_in);
+                if path == "/put" {
+                    if let Some(gate) = &put_gate {
+                        let _ = gate.recv_timeout(Duration::from_secs(5));
+                    }
+                }
                 let body = body.replace("{BASE}", &origin);
                 let response = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -601,8 +620,11 @@ mod tests {
     }
 
     impl Stub {
-        fn session(&self) -> Session {
-            Session::for_tests(format!("{}/v1", self.base))
+        fn cloud(&self) -> Cloud {
+            Cloud(tokio::sync::Mutex::new(Session::for_tests(format!(
+                "{}/v1",
+                self.base
+            ))))
         }
         fn seen(&self) -> Vec<String> {
             let mut out = Vec::new();
@@ -637,9 +659,7 @@ mod tests {
             (200, READY),
         ]);
         let (_dir, packed) = tiny_archive();
-        let input = upload(&mut stub.session(), "alpha", &packed, None)
-            .await
-            .unwrap();
+        let input = upload(&stub.cloud(), "alpha", &packed, None).await.unwrap();
         assert_eq!(input, "in-1");
         assert_eq!(
             stub.seen(),
@@ -650,6 +670,38 @@ mod tests {
                 "/v1/uploads/u1"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn sending_archive_bytes_does_not_hold_the_shared_session() {
+        let (release, gate) = mpsc::channel();
+        let stub = stub_platform_with_put_gate(
+            vec![
+                (201, UPLOAD_AUTHORISED),
+                (200, ""),
+                (202, VERIFYING),
+                (200, READY),
+            ],
+            Some(gate),
+        );
+        let (_dir, packed) = tiny_archive();
+        let cloud = stub.cloud();
+        let inspect = async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if stub.paths.try_recv().is_ok_and(|path| path == "/put") {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(cloud.0.try_lock().is_ok());
+            release.send(()).unwrap();
+        };
+        let (input, ()) = tokio::join!(upload(&cloud, "alpha", &packed, None), inspect);
+        assert_eq!(input.unwrap(), "in-1");
     }
 
     #[tokio::test]
@@ -668,9 +720,7 @@ mod tests {
             ),
         ]);
         let (_dir, packed) = tiny_archive();
-        let input = upload(&mut stub.session(), "alpha", &packed, None)
-            .await
-            .unwrap();
+        let input = upload(&stub.cloud(), "alpha", &packed, None).await.unwrap();
         assert_eq!(input, "in-7");
     }
 
@@ -683,7 +733,7 @@ mod tests {
             (200, r#"{"upload_id":"u1","state":"expired"}"#),
         ]);
         let (_dir, packed) = tiny_archive();
-        let err = upload(&mut stub.session(), "alpha", &packed, None)
+        let err = upload(&stub.cloud(), "alpha", &packed, None)
             .await
             .unwrap_err();
         assert!(err.contains("expired"), "err = {err}");
@@ -693,7 +743,7 @@ mod tests {
     async fn an_archive_over_the_authorised_size_is_refused_before_it_travels() {
         let stub = stub_platform(vec![(201, UPLOAD_TINY_LIMIT)]);
         let (_dir, packed) = tiny_archive();
-        let err = upload(&mut stub.session(), "alpha", &packed, None)
+        let err = upload(&stub.cloud(), "alpha", &packed, None)
             .await
             .unwrap_err();
         assert!(err.contains("too large"), "err = {err}");
@@ -709,7 +759,7 @@ mod tests {
             (200, REJECTED),
         ]);
         let (_dir, packed) = tiny_archive();
-        let err = upload(&mut stub.session(), "alpha", &packed, None)
+        let err = upload(&stub.cloud(), "alpha", &packed, None)
             .await
             .unwrap_err();
         assert!(err.contains("too many files"), "err = {err}");
@@ -728,7 +778,7 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &mut stub.session(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![])
             .await
             .unwrap();
 
@@ -762,12 +812,12 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &mut stub.session(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![])
             .await
             .unwrap();
         assert!(matches!(state.phase(), Phase::Quoted { .. }));
 
-        refuse(&state, &mut stub.session(), "job-1").await.unwrap();
+        refuse(&state, &stub.cloud(), "job-1").await.unwrap();
 
         assert!(
             matches!(state.phase(), Phase::Cancelled { spent: false }),
@@ -802,7 +852,7 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &mut stub.session(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![])
             .await
             .unwrap();
         match state.phase() {
@@ -855,8 +905,8 @@ mod tests {
         let state = RunState::default();
         let quote = |job| parse_quote(&job, "job-1".into(), "alpha").unwrap();
         state.set(quote(json!({"reserved_ctu": 300})));
-        let mut session = stub.session();
-        assert!(confirm(&state, &mut session, "old-job").await.is_err());
+        let cloud = stub.cloud();
+        assert!(confirm(&state, &cloud, "old-job").await.is_err());
         assert!(matches!(state.phase(), Phase::Quoted { .. }));
 
         state.set(quote(json!({
@@ -871,7 +921,7 @@ mod tests {
                 org: "alpha".into(),
             }
         );
-        assert!(confirm(&state, &mut session, "job-1").await.is_err());
+        assert!(confirm(&state, &cloud, "job-1").await.is_err());
         assert!(state.begin().is_ok(), "an expired quote permits a new run");
         assert!(stub.seen().is_empty());
     }
@@ -891,7 +941,7 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        let err = start(&state, &mut stub.session(), root, "alpha", vec![])
+        let err = start(&state, &stub.cloud(), root, "alpha", vec![])
             .await
             .unwrap_err();
         assert!(err.contains("insufficient CTU"), "err = {err}");
@@ -903,7 +953,7 @@ mod tests {
         let state = RunState::default();
         let (_dir, root) = workspace();
         state.request_cancel();
-        let err = start(&state, &mut stub.session(), root, "alpha", vec![])
+        let err = start(&state, &stub.cloud(), root, "alpha", vec![])
             .await
             .unwrap_err();
         assert_eq!(err, "Cancelled");
@@ -938,13 +988,49 @@ mod tests {
             )
             .unwrap(),
         );
-        confirm(&state, &mut stub.session(), "job-1").await.unwrap();
+        confirm(&state, &stub.cloud(), "job-1").await.unwrap();
         assert_eq!(
             state.phase(),
             Phase::Done {
                 job: "job-1".into()
             }
         );
+    }
+
+    #[tokio::test]
+    async fn unrelated_requests_run_between_job_status_reads() {
+        let stub = stub_platform(vec![
+            (200, "{}"),
+            (200, r#"{"status":"running"}"#),
+            (200, r#"{"quota":100}"#),
+            (200, r#"{"status":"completed"}"#),
+        ]);
+        let state = RunState::default();
+        let cloud = stub.cloud();
+        state.set(parse_quote(&json!({"reserved_ctu": 3}), "job-1".into(), "alpha").unwrap());
+        let read_quota = async {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    if stub
+                        .paths
+                        .try_recv()
+                        .is_ok_and(|path| path == "/v1/jobs/job-1")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let quota = cloud
+                    .request(Method::GET, "/quota", Some("alpha"), None)
+                    .await
+                    .unwrap();
+                assert_eq!(quota["quota"], 100);
+            })
+            .await
+            .unwrap();
+        };
+        let (result, ()) = tokio::join!(confirm(&state, &cloud, "job-1"), read_quota);
+        result.unwrap();
     }
 
     #[tokio::test]
@@ -961,7 +1047,7 @@ mod tests {
         let (_dir, root) = workspace();
         {
             let _running = state.begin().unwrap();
-            let _ = start(&state, &mut stub.session(), root, "alpha", vec![]).await;
+            let _ = start(&state, &stub.cloud(), root, "alpha", vec![]).await;
             assert!(
                 state.archive_path().is_some_and(|p| p.exists()),
                 "the archive exists while the run does"
@@ -978,7 +1064,7 @@ mod tests {
         let stub = stub_platform(vec![(500, r#"{"title":"Storage unavailable"}"#)]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        let _ = start(&state, &mut stub.session(), root, "alpha", vec![]).await;
+        let _ = start(&state, &stub.cloud(), root, "alpha", vec![]).await;
         match state.phase() {
             Phase::Failed { reason } => {
                 assert!(reason.contains("Storage unavailable"), "reason = {reason}")
