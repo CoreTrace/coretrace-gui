@@ -42,10 +42,19 @@ export function useCloudRun({
   /** Called once per run, when its results are ready to be opened. */
   onFinished: (job: string) => void;
 }): CloudRunModel {
-  const [phase, setPhase] = useState<CloudPhase>(IDLE);
-  const [busy, setBusy] = useState(false);
-  const [seconds, setSeconds] = useState(0);
-  const startedAt = useRef(Date.now());
+  const [status, setStatus] = useState<{
+    phase: CloudPhase;
+    startedAt: number;
+    needsRefresh: boolean;
+  } | null>(null);
+  const [pending, setPending] = useState(0);
+  const [clock, setClock] = useState(0);
+  const statusRequest = useRef(0);
+  const phase = status?.phase ?? IDLE;
+  const startedAt = running(phase) ? status?.startedAt : undefined;
+  const busy = pending > 0;
+  const watching =
+    status === null || status.needsRefresh || busy || startedAt !== undefined;
   // Runs already announced. A run finishes once, however many times the status
   // is polled afterwards.
   const announced = useRef(new Set<string>());
@@ -53,35 +62,78 @@ export function useCloudRun({
   finished.current = onFinished;
 
   const poll = useCallback(async () => {
+    const request = ++statusRequest.current;
     try {
-      setPhase(await desktop.cloudRunStatus());
+      const next = await desktop.cloudRunStatus();
+      if (request !== statusRequest.current) return;
+      const observedAt = Date.now();
+      setStatus((current) => {
+        if (
+          current &&
+          current.phase.phase === next.phase &&
+          Object.entries(next).every(
+            ([key, value]) => Reflect.get(current.phase, key) === value,
+          )
+        ) {
+          return current.needsRefresh
+            ? { ...current, needsRefresh: false }
+            : current;
+        }
+        const samePhase =
+          current?.phase.phase === next.phase &&
+          (next.phase !== "running" ||
+            (current.phase.phase === "running" &&
+              current.phase.job === next.job));
+        return {
+          phase: next,
+          startedAt: samePhase ? current.startedAt : observedAt,
+          needsRefresh: false,
+        };
+      });
     } catch {
-      // A status that cannot be read is not worth interrupting the run for.
+      if (request !== statusRequest.current) return;
+      // Keep watching for the next update, even after an action settles.
+      setStatus((current) =>
+        current && !current.needsRefresh
+          ? { ...current, needsRefresh: true }
+          : current,
+      );
     }
   }, []);
 
   useEffect(() => {
     if (!native) return;
     void poll();
-    const timer = setInterval(() => void poll(), 1000);
-    return () => clearInterval(timer);
+    return () => {
+      statusRequest.current++;
+    };
   }, [poll]);
 
   useEffect(() => {
-    if (!running(phase)) {
-      setSeconds(0);
-      startedAt.current = Date.now();
-      return;
-    }
+    if (!native || !watching) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      timer = setTimeout(async () => {
+        await poll();
+        if (active) schedule();
+      }, 1000);
+    };
+    schedule();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [poll, watching]);
+
+  useEffect(() => {
+    if (startedAt === undefined) return;
     // Animations may be switched off system-wide, and then nothing can turn. A
     // count that ticks every second is motion the reader can trust: it is the
     // real elapsed time, not decoration.
-    const tick = setInterval(
-      () => setSeconds(Math.floor((Date.now() - startedAt.current) / 1000)),
-      1000,
-    );
+    const tick = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(tick);
-  }, [phase]);
+  }, [startedAt]);
 
   useEffect(() => {
     if (phase.phase === "done" && !announced.current.has(phase.job)) {
@@ -92,7 +144,7 @@ export function useCloudRun({
 
   const guard = useCallback(
     async (action: () => Promise<void>) => {
-      setBusy(true);
+      setPending((count) => count + 1);
       try {
         await action();
         return true;
@@ -100,8 +152,8 @@ export function useCloudRun({
         notify(errorMessage(e));
         return false;
       } finally {
-        setBusy(false);
         await poll();
+        setPending((count) => count - 1);
       }
     },
     [notify, poll],
@@ -109,7 +161,10 @@ export function useCloudRun({
 
   return {
     phase,
-    seconds,
+    seconds:
+      startedAt === undefined
+        ? 0
+        : Math.max(0, Math.floor((clock - startedAt) / 1000)),
     busy,
     start: (workspace, org) =>
       guard(() => desktop.startCloudRun(workspace, org)),
