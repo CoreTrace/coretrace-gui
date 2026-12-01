@@ -577,5 +577,6 @@
   "Délai SMT": "SMT timeout",
   "octets": "bytes",
   "Options locales indisponibles · ": "Local options unavailable · ",
-  "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "This analyser and configuration expose no compatible stack settings."
+  "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "This analyser and configuration expose no compatible stack settings.",
+  "{0} · Ligne non indiquée": "{0} · No line reported"
 }

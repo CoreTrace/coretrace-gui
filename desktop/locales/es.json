@@ -577,5 +577,6 @@
   "Délai SMT": "Tiempo de espera de SMT",
   "octets": "bytes",
   "Options locales indisponibles · ": "Opciones locales no disponibles · ",
-  "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "Este analizador y esta configuración no ofrecen ajustes de pila compatibles."
+  "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "Este analizador y esta configuración no ofrecen ajustes de pila compatibles.",
+  "{0} · Ligne non indiquée": "{0} · Línea no indicada"
 }

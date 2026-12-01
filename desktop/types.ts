@@ -124,7 +124,7 @@ export interface Finding {
   rule: string;
   level: string;
   path: string;
-  line: number;
+  line?: number;
   message: string;
   tool?: string;
   /** Which machine ran the tool. Otherwise the two are indistinguishable. */

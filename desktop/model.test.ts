@@ -283,3 +283,30 @@ it("names every status and conclusion the platform sends, in French", () => {
     expect(label, conclusion).not.toBe(conclusion);
   }
 });
+
+it("keeps a file-only finding separate from a reported line one", () => {
+  const rows = parseFindings(
+    JSON.stringify({
+      findings: [
+        { message: "file issue", location: { path: "a.c" } },
+        { message: "first line", location: { path: "a.c", line: 1 } },
+      ],
+    }),
+  );
+  expect(rows.map((row) => row.line)).toEqual([undefined, 1]);
+  const sarif = {
+    runs: [
+      {
+        results: [
+          {
+            message: { text: "file issue" },
+            locations: [
+              { physicalLocation: { artifactLocation: { uri: "a.c" } } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  expect(parseFindings(JSON.stringify(sarif))[0].line).toBeUndefined();
+});

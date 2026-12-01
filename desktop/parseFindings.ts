@@ -20,7 +20,7 @@ export function parseFindings(
       line:
         typeof line === "number" && Number.isSafeInteger(line) && line > 0
           ? line
-          : 1,
+          : undefined,
       tool: typeof value.tool === "string" ? value.tool : tool,
       ...(origin ? { origin } : {}),
     };
@@ -84,14 +84,14 @@ export function parseFindings(
           record(result.rule) && record(result.rule.toolComponent)
             ? result.rule.toolComponent
             : undefined;
-        const line = Number(location?.region?.startLine ?? 1);
+        const line = Number(location?.region?.startLine);
         return [
           {
             rule: String(result.ruleId ?? ""),
             level: String(result.level ?? "warning"),
             message: result.message.text,
             path: String(location?.artifactLocation?.uri ?? ""),
-            line: Number.isSafeInteger(line) && line > 0 ? line : 1,
+            line: Number.isSafeInteger(line) && line > 0 ? line : undefined,
             tool:
               typeof component?.name === "string" ? component.name : runTool,
             ...(origin ? { origin } : {}),

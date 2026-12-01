@@ -176,6 +176,7 @@ export function Findings({
     setFilters(next);
   };
   const inspect = (finding: Finding, key: string) => {
+    if (!finding.line) return;
     if (!preview) {
       update({ selected: key });
       open(finding.path, finding.line);
@@ -404,7 +405,7 @@ export function Findings({
                     >
                       {MARK[f.level]?.letter ?? f.level.charAt(0).toUpperCase()}
                     </span>
-                    {f.path ? (
+                    {f.path && f.line ? (
                       <button
                         type="button"
                         className="text-button location"
@@ -431,7 +432,11 @@ export function Findings({
                         {f.path}:{f.line}
                       </button>
                     ) : (
-                      <strong>{msg("Sans emplacement")}</strong>
+                      <strong>
+                        {f.path
+                          ? msg("{0} · Ligne non indiquée", f.path)
+                          : msg("Sans emplacement")}
+                      </strong>
                     )}
                     <span className="muted small">
                       {f.tool} {f.rule}
@@ -503,7 +508,7 @@ export function Findings({
                       {filters.preview.kind !== "loading" && (
                         <button
                           className="text-button"
-                          onClick={() => open(f.path, f.line)}
+                          onClick={() => f.line && open(f.path, f.line)}
                         >
                           {msg("Ouvrir dans l’éditeur")}
                         </button>
