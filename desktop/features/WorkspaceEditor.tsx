@@ -971,7 +971,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
             {tab?.conflict && (
               <>
                 <span className="sr-only" role="alert">
-                  {msg("Le fichier a changé sur le disque. Votre brouillon est conservé.")}
+                  {msg(
+                    "Le fichier a changé sur le disque. Votre brouillon est conservé.",
+                  )}
                 </span>
                 <button
                   type="button"
