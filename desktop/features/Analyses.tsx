@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CloudRun } from "./CloudRun";
 import {
   ArrowLeft,
@@ -17,14 +17,23 @@ import {
   duration,
   number,
   outcome,
-  parseFindings,
   terminal,
   typicalSeconds,
 } from "../model";
 import type { CloudModel } from "../useCloud";
 import type { CloudRunModel } from "../useCloudRun";
-import type { Finding, Job, LocalResult, LocalRun, Repository } from "../types";
-import { JobRows } from "./Dashboard";
+import type {
+  Finding,
+  FindingSource,
+  Job,
+  LocalResult,
+  LocalRun,
+  Repository,
+  Workspace,
+} from "../types";
+import { CloudResourceNotice, JobHistory } from "./Dashboard";
+import { ReportCache } from "../reportCache";
+import { ReportParser } from "../reportParser";
 import { ReportDialog } from "./ReportDialog";
 
 /** The first line of a tool's output that looks like the reason it stopped. */
@@ -48,8 +57,19 @@ const GROUP: Record<string, string> = {
   other: "Autres",
 };
 
-/** Reports of finished runs, which are immutable once written. */
-const reportCache = new Map<string, string>();
+const FINDINGS_PER_PAGE = 50;
+
+const retentionReason = {
+  sizeLimit: "Le rapport dépassait la limite de taille de l’historique.",
+  retentionBudget: "Le quota de stockage de l’historique a été atteint.",
+  storageError: "L’enregistrement du rapport a échoué.",
+};
+
+type RunReport =
+  | { kind: "loading" }
+  | { kind: "absent" }
+  | { kind: "valid"; findings: Finding[] }
+  | { kind: "unavailable" | "unreadable"; reason: string };
 
 /** The letter and colour a level gets, as the web application shows them. */
 const MARK: Record<string, { letter: string; label: string }> = {
@@ -59,32 +79,128 @@ const MARK: Record<string, { letter: string; label: string }> = {
   info: { letter: "N", label: "Information" },
 };
 
+type FindingsView = {
+  search: string;
+  severity: string;
+  tool: string;
+  page: number;
+  selected: string;
+};
+
+const defaultView = (): FindingsView => ({
+  search: "",
+  severity: "",
+  tool: "",
+  page: 0,
+  selected: "",
+});
+
+function findingKey(finding: Finding): string {
+  return (
+    finding.id ??
+    JSON.stringify([
+      finding.tool,
+      finding.path,
+      finding.line,
+      finding.rule,
+      finding.message,
+    ])
+  );
+}
+
 export function Findings({
   findings,
   open,
   loading = false,
+  view,
+  restoreFocus = 0,
 }: {
   findings: Finding[];
   open: (path: string, line: number) => void;
   /** Reports are fetched per run; placeholders stand in until they arrive. */
   loading?: boolean;
+  view?: FindingsView;
+  restoreFocus?: number;
 }) {
-  const [search, setSearch] = useState("");
-  const filtered = findings.filter((f) =>
-    `${f.message} ${f.rule} ${f.path}`
-      .toLowerCase()
-      .includes(search.trim().toLowerCase()),
+  const [filters, setFilters] = useState(() => view ?? defaultView());
+  const { search, severity, tool, page, selected } = filters;
+  const section = useRef<HTMLElement>(null);
+  const restored = useRef(0);
+  const tools = useMemo(
+    () =>
+      [...new Set(findings.flatMap((f) => (f.tool ? [f.tool] : [])))].sort(),
+    [findings],
   );
+  const update = (patch: Partial<FindingsView>) => {
+    const next = { ...filters, ...patch };
+    if (view) Object.assign(view, next);
+    setFilters(next);
+  };
+  const query = search.trim().toLowerCase();
+  const { groups, matchCount } = useMemo(() => {
+    const bySeverity = new Map<string, Finding[]>(
+      Object.keys(GROUP).map((level) => [level, []]),
+    );
+    const other: Finding[] = [];
+    bySeverity.set("other", other);
+    for (const finding of findings) {
+      const group = bySeverity.has(finding.level) ? finding.level : "other";
+      if ((severity && group !== severity) || (tool && finding.tool !== tool))
+        continue;
+      if (
+        query &&
+        !`${finding.message} ${finding.rule} ${finding.path}`
+          .toLowerCase()
+          .includes(query)
+      ) {
+        continue;
+      }
+      (bySeverity.get(group) ?? other).push(finding);
+    }
+    let count = 0;
+    const groups = Array.from(bySeverity, ([level, findings]) => {
+      const start = count;
+      count += findings.length;
+      return { level, findings, start };
+    });
+    return { groups, matchCount: count };
+  }, [findings, query, severity, tool]);
+
+  const lastPage = Math.max(0, Math.ceil(matchCount / FINDINGS_PER_PAGE) - 1);
+  const currentPage = Math.min(page, lastPage);
+  const start = currentPage * FINDINGS_PER_PAGE;
+  const end = Math.min(start + FINDINGS_PER_PAGE, matchCount);
+  useEffect(() => {
+    if (!restoreFocus || restored.current === restoreFocus || !selected) return;
+    const target = section.current?.querySelector<HTMLButtonElement>(
+      '[data-selected="true"]',
+    );
+    if (target) {
+      restored.current = restoreFocus;
+      target.focus();
+      return;
+    }
+    for (const group of groups) {
+      const row = group.findings.findIndex(
+        (finding) => findingKey(finding) === selected,
+      );
+      if (row === -1) continue;
+      const selectedPage = Math.floor((group.start + row) / FINDINGS_PER_PAGE);
+      if (selectedPage !== currentPage) update({ page: selectedPage });
+      break;
+    }
+  }, [groups, currentPage, restoreFocus, selected]);
+  const filtered = !!(query || severity || tool);
   return (
-    <section>
+    <section ref={section}>
       <div className="section-heading">
         <h2>
           Résultats{" "}
           <span className="muted">
-            {loading
+            {loading && !findings.length
               ? "…"
-              : search.trim()
-                ? `${filtered.length} sur ${findings.length}`
+              : filtered
+                ? `${matchCount} sur ${findings.length}`
                 : findings.length}
           </span>
         </h2>
@@ -94,11 +210,41 @@ export function Findings({
             aria-label="Filtrer les résultats"
             placeholder="Fichier, règle, message…"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => update({ search: e.target.value, page: 0 })}
           />
         </label>
-        {search && (
-          <button onClick={() => setSearch("")}>Effacer le filtre</button>
+        <select
+          aria-label="Filtrer par sévérité"
+          value={severity}
+          onChange={(e) => update({ severity: e.target.value, page: 0 })}
+        >
+          <option value="">Toutes les sévérités</option>
+          {Object.entries(GROUP).map(([level, title]) => (
+            <option key={level} value={level}>
+              {title}
+            </option>
+          ))}
+        </select>
+        {tools.length > 0 && (
+          <select
+            aria-label="Filtrer par outil"
+            value={tool}
+            onChange={(e) => update({ tool: e.target.value, page: 0 })}
+          >
+            <option value="">Tous les outils</option>
+            {tools.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        )}
+        {filtered && (
+          <button
+            onClick={() =>
+              update({ search: "", severity: "", tool: "", page: 0 })
+            }
+          >
+            Effacer le filtre
+          </button>
         )}
       </div>
       {loading &&
@@ -115,38 +261,49 @@ export function Findings({
             <p className="skeleton line" />
           </article>
         ))}
-      {!loading &&
-        // Grouped by severity: a reader scanning a long list wants the errors
-        // first, and the level was otherwise only a small mark on each row.
-        (
-          [
-            ...["error", "warning", "note", "info"].map(
-              (level): [string, Finding[]] => [
-                level,
-                filtered.filter((f) => f.level === level),
-              ],
-            ),
-            [
-              "other",
-              filtered.filter(
-                (f) => !["error", "warning", "note", "info"].includes(f.level),
-              ),
-            ] as [string, Finding[]],
-          ] as [string, Finding[]][]
-        )
-          .filter(([, group]) => group.length > 0)
-          .map(([level, group]) => (
-            <div className="finding-group" key={level}>
-              <h3 className="muted small">
-                {GROUP[level] ?? level} · {group.length}
-              </h3>
-              {group.map((f, i) => (
-                <button
+      {lastPage > 0 && (
+        <nav
+          className="findings-pagination inline"
+          aria-label="Pagination des résultats"
+        >
+          <button
+            type="button"
+            aria-disabled={currentPage === 0}
+            onClick={() => {
+              if (currentPage > 0) update({ page: currentPage - 1 });
+            }}
+          >
+            Précédent
+          </button>
+          <span className="muted small" role="status">
+            {start + 1}–{end} sur {matchCount}
+          </span>
+          <button
+            type="button"
+            aria-disabled={currentPage === lastPage}
+            onClick={() => {
+              if (currentPage < lastPage) update({ page: currentPage + 1 });
+            }}
+          >
+            Suivant
+          </button>
+        </nav>
+      )}
+      {groups.map(({ level, findings: group, start: groupStart }) => {
+        const first = Math.max(0, start - groupStart);
+        const last = Math.min(group.length, end - groupStart);
+        if (first >= last) return null;
+        return (
+          <div className="finding-group" key={level}>
+            <h3 className="muted small">
+              {GROUP[level]} · {group.length}
+            </h3>
+            {group.slice(first, last).map((f, i) => {
+              const key = findingKey(f);
+              return (
+                <article
                   className={`finding ${f.level}`}
-                  key={`${f.path}-${f.line}-${i}`}
-                  disabled={!f.path}
-                  title={f.path ? "Ouvrir dans l’éditeur" : "Aucun emplacement"}
-                  onClick={() => open(f.path, f.line)}
+                  key={f.id ?? `${key}/${first + i}`}
                 >
                   <div className="inline">
                     <span
@@ -156,25 +313,37 @@ export function Findings({
                     >
                       {MARK[f.level]?.letter ?? f.level.charAt(0).toUpperCase()}
                     </span>
-                    {/* Where, first: the reader reads the message and jumps to the
-                code, so the place to jump to is the row's leading element. */}
-                    <strong className="location">
-                      <FileCode2 size={13} />
-                      {f.path || "Sans emplacement"}:{f.line}
-                    </strong>
+                    {f.path ? (
+                      <button
+                        type="button"
+                        className="text-button location"
+                        data-selected={selected === key}
+                        aria-current={selected === key ? "true" : undefined}
+                        title="Ouvrir dans l’éditeur"
+                        onClick={() => {
+                          update({ selected: key });
+                          open(f.path, f.line);
+                        }}
+                      >
+                        <FileCode2 size={13} />
+                        {f.path}:{f.line}
+                      </button>
+                    ) : (
+                      <strong>Sans emplacement</strong>
+                    )}
                     <span className="muted small">
                       {f.tool} {f.rule}
                     </span>
-                    {f.origin === "cloud" && (
-                      <span className="badge">cloud</span>
-                    )}
+                    {f.origin && <span className="badge">{f.origin}</span>}
                   </div>
                   <p>{f.message}</p>
-                </button>
-              ))}
-            </div>
-          ))}
-      {!loading && !filtered.length && (
+                </article>
+              );
+            })}
+          </div>
+        );
+      })}
+      {!loading && !matchCount && (
         <p className="muted">
           {findings.length
             ? "Aucun résultat ne correspond au filtre."
@@ -187,6 +356,10 @@ export function Findings({
 
 function JobDetail({
   initial,
+  cache,
+  uploadedSource,
+  view,
+  restoreFocus,
   cloud,
   close,
   notify,
@@ -194,16 +367,28 @@ function JobDetail({
   rerun,
 }: {
   initial: Job;
+  cache: ReportCache;
+  uploadedSource?: Workspace;
+  view: FindingsView;
+  restoreFocus: number;
   cloud: CloudModel;
   close: () => void;
   notify: (message: string) => void;
-  open: (path: string, line: number) => void;
+  open: (path: string, line: number, source: FindingSource) => void;
   rerun: (repo: Repository, ref: string) => void;
 }) {
   const [job, setJob] = useState(initial);
-  const [findings, setFindings] = useState<Finding[]>([]);
-  const [reportErrors, setReportErrors] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [reports, setReports] = useState<Record<string, RunReport>>({});
+  const inFlight = useRef(new Set<string>());
+  const mounted = useRef(false);
+  const parser = useMemo(() => new ReportParser(), []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      parser.reset();
+    };
+  }, [parser]);
   const [pollError, setPollError] = useState("");
   const confirm = useConfirm();
   useEffect(() => {
@@ -216,7 +401,7 @@ function JobDetail({
         setJob(next);
         setPollError("");
         if (!terminal(next)) timer = setTimeout(poll, 2500);
-        else void cloud.refresh();
+        else void cloud.refresh(["jobs", "limits"]);
       } catch (e) {
         if (active) {
           setPollError(errorMessage(e));
@@ -231,45 +416,86 @@ function JobDetail({
     };
   }, [initial.id, cloud.org]);
   const finished = terminal(job);
-  const runKey = job.runs.map((run) => run.id).join(",");
+  const changeReport = (id: string, result: RunReport) => {
+    if (mounted.current)
+      setReports((current) => ({ ...current, [id]: result }));
+  };
+  const fetchReport = async (run: Job["runs"][number]) => {
+    if (inFlight.current.has(run.id)) return;
+    if (run.execution_outcome === "cancelled" && !run.started_at) {
+      changeReport(run.id, { kind: "absent" });
+      return;
+    }
+    const key = `${job.id}/${run.id}`;
+    const cached = cache.get(key);
+    if (cached) {
+      changeReport(run.id, { kind: "valid", findings: cached });
+      return;
+    }
+    inFlight.current.add(run.id);
+    changeReport(run.id, { kind: "loading" });
+    try {
+      const result = await desktop.report(cloud.org, job.id, run.id);
+      if (result.kind !== "available") {
+        changeReport(run.id, result);
+        return;
+      }
+      try {
+        if (!mounted.current) return;
+        const findings = await parser.parse(
+          result.text,
+          run.tool,
+          "cloud",
+          run.id,
+        );
+        if (!mounted.current) return;
+        cache.put(key, findings, result.text);
+        changeReport(run.id, { kind: "valid", findings });
+      } catch (e) {
+        changeReport(run.id, { kind: "unreadable", reason: errorMessage(e) });
+      }
+    } catch (e) {
+      changeReport(run.id, { kind: "unavailable", reason: errorMessage(e) });
+    } finally {
+      inFlight.current.delete(run.id);
+    }
+  };
   useEffect(() => {
     if (!finished) return;
-    let active = true;
-    setLoading(true);
-    setReportErrors([]);
-    void Promise.allSettled(
-      job.runs.map(async (run) => {
-        // A finished run's report never changes, so fetching it again on every
-        // visit only adds two round trips to the platform and its storage.
-        const key = `${job.id}/${run.id}`;
-        let text = reportCache.get(key);
-        if (text === undefined) {
-          text = await desktop.report(cloud.org, job.id, run.id);
-          reportCache.set(key, text);
-        }
-        return parseFindings(text, run.tool, "cloud");
+    for (const run of job.runs) {
+      if (!reports[run.id]) void fetchReport(run);
+    }
+  }, [finished, job.runs, reports]);
+  const findings = useMemo(
+    () =>
+      job.runs.flatMap((run) => {
+        const report = reports[run.id];
+        return report?.kind === "valid" ? report.findings : [];
       }),
-    ).then((results) => {
-      if (!active) return;
-      setFindings(
-        results.flatMap((r) => (r.status === "fulfilled" ? r.value : [])),
-      );
-      setReportErrors(
-        results.flatMap((r, i) =>
-          r.status === "rejected"
-            ? [`${job.runs[i].tool} : ${errorMessage(r.reason)}`]
-            : [],
-        ),
-      );
-      setLoading(false);
-    });
-    return () => {
-      active = false;
-    };
-    // The runs matter, not just the job: the listing carries none, so a job
-    // opened from the history starts with an empty run list and its reports
-    // would never be fetched once the detail arrived.
-  }, [finished, job.id, cloud.org, runKey]);
+    [job.runs, reports],
+  );
+  const validReports = job.runs.filter(
+    (run) => reports[run.id]?.kind === "valid",
+  ).length;
+  const pendingReports =
+    finished &&
+    job.runs.some(
+      (run) => !reports[run.id] || reports[run.id].kind === "loading",
+    );
+  const source: FindingSource =
+    job.source?.kind === "scm" &&
+    job.source.repo_full_name &&
+    job.source.provider_host &&
+    job.source.commit_sha
+      ? {
+          kind: "revision",
+          repository: job.source.repo_full_name,
+          host: job.source.provider_host,
+          commit: job.source.commit_sha,
+        }
+      : uploadedSource
+        ? { kind: "workspace", workspace: uploadedSource }
+        : { kind: "unknown" };
   const repository = cloud.repositories.find(
     (r) => r.full_name === job.source?.repo_full_name,
   );
@@ -299,7 +525,14 @@ function JobDetail({
         <div>
           <h1>{job.source?.repo_full_name ?? job.label ?? "Analyse cloud"}</h1>
           <p>
-            {job.source?.ref ?? job.source?.commit_sha} · {date(job.created_at)}
+            {[
+              job.source?.provider_host,
+              job.source?.ref,
+              job.source?.commit_sha,
+              date(job.created_at),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
         </div>
         <span className={`badge ${job.conclusion ?? job.status}`}>
@@ -357,17 +590,44 @@ function JobDetail({
         </div>
       )}
 
-      {reportErrors.map((error) => (
-        <p className="error small" key={error}>
-          {error}
+      {finished && job.runs.length > 0 && (
+        <p className="muted small" role="status">
+          {validReports} / {job.runs.length} rapports d’outils valides
         </p>
-      ))}
+      )}
+      {(validReports > 0 || pendingReports) && (
+        <Findings
+          findings={findings}
+          open={(path, line) => open(path, line, source)}
+          loading={pendingReports}
+          view={view}
+          restoreFocus={restoreFocus}
+        />
+      )}
       {finished &&
-        (loading ||
-          findings.length > 0 ||
-          (!reportErrors.length && job.runs.length > 0)) && (
-          <Findings findings={findings} open={open} loading={loading} />
-        )}
+        job.runs.map((run) => {
+          const report = reports[run.id];
+          if (!report || report.kind === "loading" || report.kind === "valid")
+            return null;
+          if (report.kind === "absent")
+            return (
+              <p className="muted small" key={run.id}>
+                {run.tool} · Outil annulé avant exécution.
+              </p>
+            );
+          return (
+            <p className="error small" key={run.id}>
+              {run.tool} ·{" "}
+              {report.kind === "unreadable"
+                ? "Rapport illisible"
+                : "Rapport indisponible"}{" "}
+              · {report.reason}{" "}
+              <button onClick={() => void fetchReport(run)}>
+                Réessayer {run.tool}
+              </button>
+            </p>
+          );
+        })}
       <details className="tool-runs">
         <summary>Exécution des outils · {job.runs.length}</summary>
         {job.runs.map((run) => (
@@ -397,6 +657,9 @@ export function Analyses({
   clearDraft,
   notify,
   openFinding,
+  uploadedSource,
+  visible = true,
+  restoreFocus = 0,
   local,
   localRunning,
   launchBusy,
@@ -425,12 +688,15 @@ export function Analyses({
   initialRef: string;
   clearDraft: () => void;
   notify: (message: string) => void;
-  openFinding: (path: string, line: number) => void;
+  openFinding: (path: string, line: number, source: FindingSource) => void;
+  uploadedSource?: Workspace;
+  visible?: boolean;
+  restoreFocus?: number;
   local: LocalResult | null;
   localRunning: boolean;
   launchBusy?: boolean;
   activity?: {
-    workspace: { name: string };
+    workspace: Workspace;
     path?: string;
     error?: string;
   } | null;
@@ -466,21 +732,81 @@ export function Analyses({
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [running, setRunning] = useState(false);
   const [filter, setFilter] = useState("");
+  const [jobId, setJobId] = useState("");
+  const [lookingUp, setLookingUp] = useState(false);
+  const [lookupError, setLookupError] = useState("");
+  const account = cloud.me?.user_id;
+  const reportScope = JSON.stringify([cloud.baseUrl, account, cloud.org]);
+  const cache = useMemo(
+    () => new ReportCache(account ? undefined : 0),
+    [account, cloud.org, cloud.baseUrl],
+  );
+  const openOlderJob = async () => {
+    setLookingUp(true);
+    setLookupError("");
+    try {
+      const job = await desktop.readCloud<Job>("job", cloud.org, jobId.trim());
+      select(job);
+    } catch (e) {
+      setLookupError(errorMessage(e));
+    } finally {
+      setLookingUp(false);
+    }
+  };
   const [status, setStatus] = useState("");
   const confirm = useConfirm();
   const [reporting, setReporting] = useState(false);
-  const localReport = useMemo(() => {
-    try {
-      return {
-        findings: local?.report
-          ? parseFindings(local.report, undefined, "local")
-          : [],
-        error: "",
-      };
-    } catch (e) {
-      return { findings: [], error: errorMessage(e) };
+  const views = useRef<Map<string, FindingsView>>(new Map());
+  const viewFor = (key: string) => {
+    let view = views.current.get(key);
+    if (!view) {
+      view = defaultView();
+      if (views.current.size >= 24) {
+        const oldest = views.current.keys().next().value;
+        if (oldest) views.current.delete(oldest);
+      }
+      views.current.set(key, view);
     }
-  }, [local]);
+    return view;
+  };
+  const [parsedLocal, setParsedLocal] = useState<{
+    runId: string;
+    findings: Finding[];
+    error: string;
+  } | null>(null);
+  const localText = local?.report;
+  const localId = local?.runId;
+  useEffect(() => {
+    setParsedLocal(null);
+    if (!visible || !localText || !localId) return;
+    let active = true;
+    const parser = new ReportParser();
+    void parser.parse(localText, undefined, "local").then(
+      (findings) => {
+        if (active) setParsedLocal({ runId: localId, findings, error: "" });
+      },
+      (e) => {
+        if (active)
+          setParsedLocal({
+            runId: localId,
+            findings: [],
+            error: errorMessage(e),
+          });
+      },
+    );
+    return () => {
+      active = false;
+      parser.reset();
+    };
+  }, [visible, localId, localText]);
+  const localReport = parsedLocal?.runId === localId ? parsedLocal : null;
+  const reportInArtifacts =
+    !!local?.artifactsAvailable && (local.coverage?.valid ?? 0) > 0;
+  const loadingHistoryReport =
+    !!local?.historical?.reportAvailable &&
+    !local.report &&
+    !local.historyReportError;
+
   useEffect(() => {
     if (initialRepository) {
       setRepositoryId(initialRepository.id);
@@ -525,7 +851,7 @@ export function Analyses({
       }
       setRequestId(crypto.randomUUID());
       clearDraft();
-      void cloud.refresh();
+      void cloud.refresh(["jobs", "limits"]);
     } catch (e) {
       notify(errorMessage(e));
     } finally {
@@ -539,12 +865,17 @@ export function Analyses({
     setRequestId(crypto.randomUUID());
     select(null);
   };
+  if (!visible) return null;
   return (
     <div className="page">
       {selected ? (
         <JobDetail
-          key={`${cloud.org}/${selected.id}`}
+          key={`${reportScope}/${selected.id}`}
           initial={selected}
+          cache={cache}
+          view={viewFor(`${reportScope}/${selected.id}`)}
+          restoreFocus={restoreFocus}
+          uploadedSource={uploadedSource}
           cloud={cloud}
           close={() => select(null)}
           notify={notify}
@@ -568,6 +899,13 @@ export function Analyses({
               {workspaceName ? `Analyser ${workspaceName}` : "Nouvelle analyse"}
             </button>
           </div>
+          {cloud.me && cloud.org && (
+            <CloudResourceNotice
+              state={cloud.states?.limits}
+              label="Quota"
+              retry={() => void cloud.refresh(["limits"])}
+            />
+          )}
           {activity && (localRunning || activity.error) && (
             <section className="panel">
               <h2>
@@ -712,21 +1050,30 @@ export function Analyses({
           {local && (
             <section className="panel">
               <div className="section-heading">
-                <h2>Dernière analyse locale</h2>
+                <h2>
+                  {local.historical
+                    ? "Analyse locale sélectionnée"
+                    : "Dernière analyse locale"}
+                </h2>
                 <span
                   className={`badge ${local.cancelled ? "cancelled" : local.warnings?.length ? "warning" : local.exitCode === 0 ? "clean" : "failed"}`}
                 >
                   {local.cancelled
                     ? "Annulée"
-                    : localReport.error || !local.report
-                      ? "Rapport indisponible"
-                      : local.warnings?.length
-                        ? "Terminée avec avertissements"
-                        : local.exitCode === 0
-                          ? "Terminée"
-                          : "Échouée"}
+                    : loadingHistoryReport
+                      ? "Chargement de l’aperçu"
+                      : !local.report && reportInArtifacts
+                        ? "Rapport dans les fichiers conservés"
+                        : localReport?.error || !local.report
+                          ? "Rapport indisponible"
+                          : local.warnings?.length
+                            ? "Terminée avec avertissements"
+                            : local.exitCode === 0
+                              ? "Terminée"
+                              : "Échouée"}
                 </span>
-                {(local.warnings?.length || local.exitCode !== 0) &&
+                {!local.historical &&
+                  (local.warnings?.length || local.exitCode !== 0) &&
                   (cloud.me ? (
                     <button
                       disabled={reportedRuns.has(local.runId)}
@@ -748,41 +1095,123 @@ export function Analyses({
                   {activity.path ?? activity.workspace.name}
                 </p>
               )}
+              {local.historical && (
+                <p className="muted small">
+                  {date(
+                    new Date(local.historical.startedAt * 1000).toISOString(),
+                  )}
+                  {" · "}
+                  {local.runId}
+                  {" · "}
+                  {local.historical.reportAvailable
+                    ? "Aperçu conservé."
+                    : reportInArtifacts
+                      ? "Rapport dans les fichiers conservés."
+                      : "Aucun aperçu conservé."}{" "}
+                  La sortie brute n’est pas affichée dans l’historique.
+                </p>
+              )}
+              {local.historical?.reportUnavailable && (
+                <p className="notice" role="status">
+                  {retentionReason[local.historical.reportUnavailable]}
+                </p>
+              )}
+              {local.artifactsAvailable && (
+                <button
+                  onClick={() =>
+                    void desktop
+                      .openLocalArtifacts(local.runId)
+                      .catch((e) => notify(errorMessage(e)))
+                  }
+                >
+                  Ouvrir les fichiers conservés
+                </button>
+              )}
+              {local.coverage && (
+                <p className="muted small">
+                  Fichiers avec rapport valide {local.coverage.valid} · Sans
+                  rapport attendu {local.coverage.absent}
+                  {" · "}Rapports indisponibles {local.coverage.unavailable} ·
+                  Illisibles {local.coverage.unreadable}
+                </p>
+              )}
+              {local.counts && (
+                <p className="muted">
+                  Fichiers découverts {local.counts.discovered} · terminés{" "}
+                  {local.counts.completed} · ignorés {local.counts.skipped} · en
+                  échec {local.counts.failed}
+                </p>
+              )}
               {local.warnings?.map((warning) => (
                 <p className="notice" role="alert" key={warning}>
                   {warning}
                 </p>
               ))}
-              {local.report && !localReport.error ? (
-                <Findings findings={localReport.findings} open={openFinding} />
+              {local.report && !localReport?.error ? (
+                <Findings
+                  key={local.runId}
+                  view={viewFor(`local/${local.runId}`)}
+                  restoreFocus={restoreFocus}
+                  findings={localReport?.findings ?? []}
+                  loading={!localReport}
+                  open={(path, line) =>
+                    openFinding(
+                      path,
+                      line,
+                      activity
+                        ? {
+                            kind: "workspace",
+                            workspace: activity.workspace,
+                            historical: !!local.historical,
+                          }
+                        : { kind: "unknown" },
+                    )
+                  }
+                />
               ) : (
-                <p className="notice" role="status">
-                  ctrace n’a produit aucun rapport
-                  {local.exitCode !== 0 && local.exitCode !== undefined
-                    ? ` (code de sortie ${local.exitCode})`
-                    : ""}
-                  .{" "}
-                  {firstProblem(local) ??
-                    "Vérifiez le programme ctrace et la base de compilation dans les paramètres."}
-                </p>
+                !localReport?.error && (
+                  <p className="notice" role="status">
+                    {local.historyReportError ? (
+                      local.historyReportError
+                    ) : loadingHistoryReport ? (
+                      "Chargement du rapport conservé."
+                    ) : reportInArtifacts ? (
+                      "L’aperçu n’est pas disponible. Ouvrez les fichiers conservés pour consulter les résultats."
+                    ) : local.historical ? (
+                      "Le rapport de cette analyse n’a pas été conservé."
+                    ) : (
+                      <>
+                        ctrace n’a produit aucun rapport
+                        {local.exitCode !== 0 && local.exitCode !== undefined
+                          ? ` (code de sortie ${local.exitCode})`
+                          : ""}
+                        .{" "}
+                        {firstProblem(local) ??
+                          "Vérifiez le programme ctrace et la base de compilation dans les paramètres."}
+                      </>
+                    )}
+                  </p>
+                )
               )}
-              {localReport.error && (
+              {localReport?.error && (
                 <p className="error" role="alert">
-                  {localReport.error}
+                  {localReport?.error}
                 </p>
               )}
-              <details open={!!local.warnings?.length}>
-                <summary>Sortie de ctrace</summary>
-                {!local.stdout && !local.stderr && (
-                  <p>La sortie n’est pas disponible pour cette analyse.</p>
-                )}
-                <pre>
-                  {local.stdout}
-                  {"\n"}
-                  {local.stderr}
-                </pre>
-              </details>
-              {reporting && workspaceId && (
+              {!local.historical && (
+                <details open={!!local.warnings?.length}>
+                  <summary>Sortie de ctrace</summary>
+                  {!local.stdout && !local.stderr && (
+                    <p>La sortie n’est pas disponible pour cette analyse.</p>
+                  )}
+                  <pre>
+                    {local.stdout}
+                    {"\n"}
+                    {local.stderr}
+                  </pre>
+                </details>
+              )}
+              {reporting && !local.historical && workspaceId && (
                 <ReportDialog
                   workspaceId={workspaceId}
                   local={local}
@@ -840,45 +1269,81 @@ export function Analyses({
               </div>
             </>
           )}
-          <div className="section-heading">
-            <h2>Historique de l’organisation</h2>
-            <div className="inline">
-              <input
-                aria-label="Filtrer par dépôt"
-                placeholder="Rechercher un dépôt…"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
+          {cloud.me && cloud.org && (
+            <>
+              <div className="section-heading">
+                <h2>Historique de l’organisation</h2>
+                <div className="inline">
+                  <input
+                    aria-label="Filtrer par dépôt"
+                    placeholder="Rechercher un dépôt…"
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                  />
+                  <select
+                    aria-label="Filtrer par statut"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value)}
+                  >
+                    <option value="">Tous les statuts</option>
+                    <option value="running">En cours</option>
+                    <option value="completed">Terminées</option>
+                    <option value="rejected">Refusées</option>
+                    <option value="cancelled">Annulées</option>
+                  </select>
+                </div>
+              </div>
+              <JobHistory
+                cloud={cloud}
+                jobs={cloud.jobs.filter(
+                  (job) =>
+                    (job.source?.repo_full_name ?? job.label ?? "")
+                      .toLowerCase()
+                      .includes(filter.toLowerCase()) &&
+                    (!status ||
+                      (status === "running"
+                        ? !terminal(job)
+                        : job.status === status)),
+                )}
+                select={select}
+                clearFilter={
+                  filter || status
+                    ? () => {
+                        setFilter("");
+                        setStatus("");
+                      }
+                    : undefined
+                }
               />
-              <select
-                aria-label="Filtrer par statut"
-                value={status}
-                onChange={(e) => setStatus(e.target.value)}
-              >
-                <option value="">Tous les statuts</option>
-                <option value="running">En cours</option>
-                <option value="completed">Terminées</option>
-                <option value="rejected">Refusées</option>
-                <option value="cancelled">Annulées</option>
-              </select>
-            </div>
-          </div>
-          <JobRows
-            jobs={cloud.jobs.filter(
-              (job) =>
-                (job.source?.repo_full_name ?? job.label ?? "")
-                  .toLowerCase()
-                  .includes(filter.toLowerCase()) &&
-                (!status ||
-                  (status === "running"
-                    ? !terminal(job)
-                    : job.status === status)),
-            )}
-            select={select}
-          />
-          {cloud.jobs.length >= 200 && (
-            <p className="muted small">
-              Affichage des 200 analyses les plus récentes.
-            </p>
+            </>
+          )}
+          {cloud.me && cloud.org && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (jobId.trim() && !lookingUp) void openOlderJob();
+              }}
+            >
+              <p className="muted small">
+                La recherche porte sur les 200 analyses les plus récentes.
+                Ouvrez une analyse plus ancienne avec son identifiant.
+              </p>
+              <div className="inline">
+                <input
+                  aria-label="Identifiant de l’analyse"
+                  value={jobId}
+                  onChange={(e) => setJobId(e.target.value)}
+                />
+                <button disabled={!jobId.trim() || lookingUp} type="submit">
+                  Ouvrir cette analyse
+                </button>
+              </div>
+              {lookupError && (
+                <p role="alert" className="error">
+                  {lookupError}
+                </p>
+              )}
+            </form>
           )}
         </>
       )}

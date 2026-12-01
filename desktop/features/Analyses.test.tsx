@@ -61,13 +61,13 @@ const cloud = {
   jobs: [],
   refresh: vi.fn(),
 } as unknown as CloudModel;
-function form(local: LocalResult | null = null) {
+function form(local: LocalResult | null = null, model = cloud) {
   const select = vi.fn();
   const notify = vi.fn();
   render(
     <ConfirmProvider>
       <Analyses
-        cloud={cloud}
+        cloud={model}
         selected={null}
         select={select}
         initialRepository={repo}
@@ -157,6 +157,7 @@ it("renders report messages as text and sends a location to the editor", async (
     />,
   );
   expect(document.querySelector("img")).toBeNull();
+  expect(screen.queryByRole("navigation")).toBeNull();
   // The whole row is the target now; its name carries the location first.
   await userEvent.click(
     screen.getByRole("button", { name: /src\/main\.c:14/ }),
@@ -226,6 +227,64 @@ it("counts what the search actually shows", async () => {
   expect(screen.getByRole("heading", { name: /1 sur 3/ })).toBeDefined();
 });
 
+it("keeps a 5,000-finding report bounded while paging and searching", async () => {
+  const findings = Array.from({ length: 5_000 }, (_, i) => ({
+    rule: i >= 4_876 ? "late-match" : "ordinary",
+    level: i < 53 ? "error" : "warning",
+    path: "src/large.c",
+    line: i + 1,
+    message: `Diagnostic ${i + 1}`,
+  })).reverse();
+  const open = vi.fn();
+  const { container } = render(<Findings findings={findings} open={open} />);
+  const user = userEvent.setup();
+  const pagination = screen.getByRole("navigation", {
+    name: "Pagination des résultats",
+  });
+  const next = within(pagination).getByRole("button", { name: "Suivant" });
+  const previous = within(pagination).getByRole("button", {
+    name: "Précédent",
+  });
+  const expectPage = (range: string, rows = 50) => {
+    expect(within(pagination).getByRole("status").textContent).toBe(range);
+    expect(container.querySelectorAll("article.finding")).toHaveLength(rows);
+  };
+
+  expect(screen.getByRole("heading", { name: "Résultats 5000" })).toBeDefined();
+  expect(screen.getByRole("heading", { name: "Erreurs · 53" })).toBeDefined();
+  expect(screen.queryByText("Diagnostic 5000")).toBeNull();
+  expect(previous.getAttribute("aria-disabled")).toBe("true");
+  expectPage("1–50 sur 5000");
+  next.focus();
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(next);
+  expectPage("51–100 sur 5000");
+  expect(screen.getByRole("heading", { name: "Erreurs · 53" })).toBeDefined();
+  expect(
+    screen.getByRole("heading", { name: "Avertissements · 4947" }),
+  ).toBeDefined();
+  await user.click(next);
+  expectPage("101–150 sur 5000");
+  await user.click(previous);
+  expectPage("51–100 sur 5000");
+
+  await user.type(screen.getByLabelText("Filtrer les résultats"), "late-match");
+  expect(
+    screen.getByRole("heading", { name: "Résultats 124 sur 5000" }),
+  ).toBeDefined();
+  expectPage("1–50 sur 124");
+  await user.click(screen.getByRole("button", { name: /src\/large\.c:5000/ }));
+  expect(open).toHaveBeenCalledWith("src/large.c", 5000);
+  await user.click(next);
+  await user.click(next);
+  expectPage("101–124 sur 124", 24);
+  expect(next.getAttribute("aria-disabled")).toBe("true");
+  await user.keyboard("{Enter}");
+  expectPage("101–124 sur 124", 24);
+  await user.click(screen.getByRole("button", { name: "Effacer le filtre" }));
+  expectPage("1–50 sur 5000");
+});
+
 it("marks a level with its letter, not its name", () => {
   render(
     <Findings
@@ -239,7 +298,7 @@ it("marks a level with its letter, not its name", () => {
   expect(mark.textContent).toBe("E");
 });
 
-it("loads the reports of a job opened from the history", async () => {
+it("shows a fast report while a slow one is pending and retries only the failed tool", async () => {
   // The listing carries no runs, so a job picked from the history arrives with
   // an empty run list and the detail follows a moment later. Fetching reports
   // only on the first render left every past analysis reading "Résultats 0".
@@ -252,11 +311,19 @@ it("loads the reports of a job opened from the history", async () => {
   };
   const detailed = {
     ...listed,
-    runs: [{ id: "run-1", tool: "ctrace", execution_status: "finished" }],
+    runs: [
+      { id: "run-1", tool: "ctrace", execution_status: "finished" },
+      { id: "run-2", tool: "cppcheck", execution_status: "finished" },
+    ],
   };
   vi.mocked(desktop.readCloud).mockResolvedValue(detailed as never);
-  const report = vi.fn().mockResolvedValue(
-    JSON.stringify({
+  let finishSlow!: (value: { kind: "unavailable"; reason: string }) => void;
+  const slow = new Promise((resolve) => {
+    finishSlow = resolve;
+  });
+  const result = {
+    kind: "available",
+    text: JSON.stringify({
       findings: [
         {
           rule_id: "uninitvar",
@@ -266,7 +333,12 @@ it("loads the reports of a job opened from the history", async () => {
         },
       ],
     }),
-  );
+  };
+  const report = vi
+    .fn()
+    .mockResolvedValueOnce(result)
+    .mockReturnValueOnce(slow)
+    .mockResolvedValueOnce({ kind: "available", text: '{"runs":[]}' });
   (desktop as unknown as { report: unknown }).report = report;
 
   render(
@@ -298,6 +370,17 @@ it("loads the reports of a job opened from the history", async () => {
     expect(report).toHaveBeenCalledWith("alpha", "job-1", "run-1"),
   );
   await screen.findByText("Uninitialized variable: name");
+  expect(screen.getByText("1 / 2 rapports d’outils valides")).toBeDefined();
+  finishSlow({ kind: "unavailable", reason: "Rapport introuvable" });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Réessayer cppcheck" }),
+  );
+  await screen.findByText("2 / 2 rapports d’outils valides");
+  expect(report.mock.calls.map((call) => call[2])).toEqual([
+    "run-1",
+    "run-2",
+    "run-2",
+  ]);
 });
 
 it("the one button starts whatever analysis the application decides", async () => {
@@ -331,4 +414,173 @@ it("the one button starts whatever analysis the application decides", async () =
     screen.getByRole("button", { name: /Nouvelle analyse/ }),
   );
   expect(newAnalysis).toHaveBeenCalledTimes(1);
+});
+
+it("keeps locationless messages selectable and preserves filters when a report is remounted", async () => {
+  const view = { search: "", severity: "", tool: "", page: 0, selected: "" };
+  const findings = [
+    {
+      rule: "r",
+      level: "warning",
+      path: "",
+      line: 1,
+      tool: "stack",
+      message: "No location",
+    },
+    {
+      id: "original-tool/0",
+      rule: "s",
+      level: "error",
+      path: "main.c",
+      line: 14,
+      tool: "ctrace",
+      message: "Has location",
+    },
+  ];
+  const open = vi.fn();
+  const user = userEvent.setup();
+  const first = render(
+    <Findings findings={findings} open={open} view={view} />,
+  );
+  expect(screen.getByText("No location").closest("button")).toBeNull();
+  await user.selectOptions(
+    screen.getByLabelText("Filtrer par sévérité"),
+    "error",
+  );
+  await user.selectOptions(
+    screen.getByLabelText("Filtrer par outil"),
+    "ctrace",
+  );
+  await user.click(screen.getByRole("button", { name: "main.c:14" }));
+  first.unmount();
+  const finishedLater = Array.from({ length: 60 }, (_, i) => ({
+    id: `new-tool/${i}`,
+    rule: "extra",
+    level: "error",
+    path: "other.c",
+    line: i + 1,
+    tool: "ctrace",
+    message: "Downloaded later",
+  }));
+  render(
+    <Findings
+      findings={[...finishedLater, ...findings]}
+      open={open}
+      view={view}
+      restoreFocus={1}
+    />,
+  );
+  expect(
+    (screen.getByLabelText("Filtrer par sévérité") as HTMLSelectElement).value,
+  ).toBe("error");
+  expect(
+    (screen.getByLabelText("Filtrer par outil") as HTMLSelectElement).value,
+  ).toBe("ctrace");
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "main.c:14" }),
+  );
+});
+
+it("reuses a report within an account and organisation and refreshes it across either boundary", async () => {
+  const job = {
+    id: "shared-id",
+    status: "completed",
+    created_at: "2026-09-01T10:00:00Z",
+    runs: [{ id: "shared-run", tool: "ctrace", execution_status: "finished" }],
+  } as unknown as NonNullable<
+    React.ComponentProps<typeof Analyses>["selected"]
+  >;
+  vi.mocked(desktop.readCloud).mockResolvedValue(job as never);
+  const response = (message: string) => ({
+    kind: "available",
+    text: JSON.stringify({ findings: [{ message }] }),
+  });
+  const report = vi
+    .fn()
+    .mockResolvedValueOnce(response("First account report"))
+    .mockResolvedValueOnce(response("Second account report"))
+    .mockResolvedValueOnce(response("Second organisation report"));
+  (desktop as unknown as { report: unknown }).report = report;
+  const panel = (userId: string, org: string, selected: typeof job | null) => (
+    <ConfirmProvider>
+      <Analyses
+        cloud={{ ...cloud, me: { ...cloud.me!, user_id: userId }, org }}
+        selected={selected}
+        select={vi.fn()}
+        initialRepository={null}
+        initialRef=""
+        clearDraft={vi.fn()}
+        notify={vi.fn()}
+        openFinding={vi.fn()}
+        local={null}
+        localRunning={false}
+        openWorkspace={vi.fn()}
+        newAnalysis={vi.fn()}
+        cloudRun={idleRun}
+        localHistory={[]}
+        showLocalRun={vi.fn()}
+        reportedRuns={new Set()}
+        markReported={vi.fn()}
+        login={vi.fn()}
+      />
+    </ConfirmProvider>
+  );
+  const view = render(panel("a", "org-1", job));
+  await screen.findByText("First account report");
+  view.rerender(panel("a", "org-1", null));
+  view.rerender(panel("a", "org-1", job));
+  await screen.findByText("First account report");
+  expect(report).toHaveBeenCalledTimes(1);
+
+  view.rerender(panel("b", "org-1", job));
+  await screen.findByText("Second account report");
+  expect(screen.queryByText("First account report")).toBeNull();
+  view.rerender(panel("b", "org-2", job));
+  await screen.findByText("Second organisation report");
+  expect(screen.queryByText("Second account report")).toBeNull();
+  expect(report.mock.calls.map(([org]) => org)).toEqual([
+    "org-1",
+    "org-1",
+    "org-2",
+  ]);
+});
+it("distinguishes an omitted preview from missing raw analysis coverage", async () => {
+  form({
+    runId: "large-run",
+    report: null,
+    artifactsAvailable: true,
+    cancelled: false,
+    exitCode: 0,
+    stdout: "",
+    stderr: "",
+    coverage: { valid: 20, absent: 0, unavailable: 0, unreadable: 0 },
+  });
+  expect(screen.getByText("Rapport dans les fichiers conservés")).toBeDefined();
+  expect(
+    screen.getByRole("button", { name: "Ouvrir les fichiers conservés" }),
+  ).toBeDefined();
+  expect(screen.queryByText(/ctrace n’a produit aucun rapport/)).toBeNull();
+});
+
+it("distinguishes filtered-empty cloud history and recovers when clearing filters", async () => {
+  form(null, {
+    ...cloud,
+    jobs: [
+      {
+        id: "job",
+        label: "library",
+        status: "completed",
+        created_at: "2026-01-01",
+        runs: [],
+      },
+    ],
+    states: { jobs: { loading: false, ready: true, error: "" } },
+  });
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText("Filtrer par dépôt"), "none");
+  expect(
+    screen.getByText("Aucune analyse ne correspond aux filtres."),
+  ).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Effacer les filtres" }));
+  expect(screen.getByRole("button", { name: /library/ })).toBeDefined();
 });

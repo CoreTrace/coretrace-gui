@@ -2,11 +2,13 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { desktop } from "../bridge";
-import { ReportDialog } from "./ReportDialog";
+import { ReportDialog, truncate } from "./ReportDialog";
 
 vi.mock("../bridge", () => ({
   native: true,
   desktop: {
+    supportChooseFile: vi.fn(),
+    supportOs: vi.fn(() => Promise.resolve("Windows x64")),
     supportCandidates: vi.fn(() =>
       Promise.resolve([
         { name: "CMakeLists.txt", bytes: 120 },
@@ -71,6 +73,45 @@ it("lists the build files ticked, states the privacy promise, and sends", async 
   expect(desktop.supportMarkReported).toHaveBeenCalledWith("w1", "run-1");
 });
 
+it("truncates UTF-8 logs at a character boundary within 512 KiB", () => {
+  const result = truncate("Ω😀".repeat(140000));
+  expect(new TextEncoder().encode(result).length).toBeLessThanOrEqual(
+    512 * 1024,
+  );
+  expect(result).toContain("tronqué");
+  expect(result).not.toContain("�");
+});
+it("keeps relative paths and retries local bookkeeping using the existing receipt", async () => {
+  vi.mocked(desktop.supportChooseFile)
+    .mockResolvedValueOnce("a/flags.txt")
+    .mockResolvedValueOnce("b/flags.txt");
+  vi.mocked(desktop.supportMarkReported).mockRejectedValueOnce(
+    new Error("Disque indisponible"),
+  );
+  render(
+    <ReportDialog
+      workspaceId="w1"
+      local={{ ...local, runId: "receipt-test" }}
+      onClose={vi.fn()}
+      onSent={vi.fn()}
+    />,
+  );
+  await screen.findByLabelText(/Makefile/);
+  const add = screen.getByRole("button", { name: /Ajouter un fichier/ });
+  await userEvent.click(add);
+  await screen.findByLabelText(/a\/flags/);
+  await userEvent.click(add);
+  await screen.findByLabelText(/b\/flags/);
+  await userEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  expect(await screen.findByText(/Rapport reçu/)).toBeDefined();
+  expect(await screen.findByRole("alert")).toBeDefined();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Enregistrer le reçu" }),
+  );
+  expect(desktop.supportSend).toHaveBeenCalledTimes(1);
+  expect(desktop.supportMarkReported).toHaveBeenCalledTimes(2);
+});
+
 it("shows the platform's refusal in place", async () => {
   vi.mocked(desktop.supportSend).mockRejectedValueOnce(
     new Error(
@@ -80,7 +121,7 @@ it("shows the platform's refusal in place", async () => {
   render(
     <ReportDialog
       workspaceId="w1"
-      local={local}
+      local={{ ...local, runId: "refused" }}
       onClose={vi.fn()}
       onSent={vi.fn()}
     />,

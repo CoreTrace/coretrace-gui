@@ -1,4 +1,5 @@
 import type { AnalyserStatus } from "../bridge";
+import { ToolCoverage } from "../components/ToolCoverage";
 import { Dialog } from "../components/Dialog";
 import { downloadSize } from "../launch";
 import type { ToolStatus, Workspace } from "../types";
@@ -9,7 +10,6 @@ export function AnalysisLaunch({
   launch,
   analyserInfo,
   analyserError,
-  localTools,
   installing,
   preparing,
   dirty,
@@ -22,11 +22,11 @@ export function AnalysisLaunch({
   cancelInstall,
   close,
   chooseFolder,
+  signIn,
 }: {
   launch: LaunchTarget;
   analyserInfo: AnalyserStatus | null;
   analyserError: string;
-  localTools: ToolStatus[];
   installing: boolean;
   preparing: boolean;
   dirty: boolean;
@@ -39,6 +39,7 @@ export function AnalysisLaunch({
   cancelInstall: () => void;
   close: () => void;
   chooseFolder: () => void;
+  signIn?: () => void;
 }) {
   const localAvailable = !!(analyserInfo?.path || analyserInfo?.available);
   const localDisabled = preparing || !!analyserInfo?.prerequisite;
@@ -97,16 +98,7 @@ export function AnalysisLaunch({
               </button>
             </div>
           )}
-          {localTools.some((tool) => !tool.found) && (
-            <p className="muted">
-              Outils facultatifs absents :{" "}
-              {localTools
-                .filter((tool) => !tool.found)
-                .map((tool) => tool.name)
-                .join(", ")}
-              . Le rapport ne couvrira pas leurs vérifications.
-            </p>
-          )}
+          <ToolCoverage analyser={analyserInfo?.path ?? ""} />
           {dirty && (
             <p>
               Les modifications du fichier ou du dossier analysé seront
@@ -171,7 +163,10 @@ export function AnalysisLaunch({
             </button>
           ) : (
             <p className="muted">
-              Une connexion et une organisation sont nécessaires.
+              Une connexion et une organisation sont nécessaires.{" "}
+              {signIn && (
+                <button onClick={signIn}>Se connecter à CoreTrace</button>
+              )}
             </p>
           )}
         </div>

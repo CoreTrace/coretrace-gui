@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { desktop } from "../bridge";
+import type { CloudPhase } from "../types";
 import { CloudRun } from "./CloudRun";
 import { useCloudRun } from "../useCloudRun";
 
@@ -41,6 +42,7 @@ function show(onFinished = vi.fn()) {
 it("shows the cost and waits for explicit approval in the run panel", async () => {
   vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
     phase: "quoted",
+    org: "quoted-org",
     job: "job-1",
     ctu: 4000,
     deadline: "2030-01-01T00:00:00Z",
@@ -49,17 +51,39 @@ it("shows the cost and waits for explicit approval in the run panel", async () =
   const price = await screen.findByText(/4\s?000 CTU/);
   expect(price.textContent).toContain("Rien n’a encore été débité");
   expect(
-    screen.getByRole("button", { name: "Confirmer le devis" }),
+    screen.getByText(/Organisation : quoted-org.*Valable jusqu’au/),
   ).toBeDefined();
+  const confirm = screen.getByRole("button", { name: "Confirmer le devis" });
+  expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
+  await userEvent.click(confirm);
+  expect(desktop.confirmCloudRun).toHaveBeenCalledWith("job-1");
+});
+
+it("shows that a quote expired and allows a new run", async () => {
+  vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
+    phase: "expired",
+    job: "job-1",
+    org: "alpha",
+  });
+  show();
+  expect(await screen.findByText(/Le devis pour alpha a expiré/)).toBeDefined();
+  expect(
+    screen.queryByRole("button", { name: "Confirmer le devis" }),
+  ).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Analyser dans le cloud" }),
+  );
+  expect(desktop.startCloudRun).toHaveBeenCalledWith("C:/work/app", "alpha");
   expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
 });
 
-it("can be cancelled while it is packing", async () => {
-  vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
-    phase: "packing",
-    files: 12,
-    bytes: 4096,
-  });
+it.each<CloudPhase>([
+  { phase: "packing", files: 12, bytes: 4096 },
+  { phase: "uploading", files: 12, total: 4096, transferred: 2048 },
+  { phase: "verifying" },
+  { phase: "running", job: "job-1" },
+])("can be cancelled from the run panel during $phase", async (phase) => {
+  vi.mocked(desktop.cloudRunStatus).mockResolvedValue(phase);
   show();
   await userEvent.click(await screen.findByRole("button", { name: /Annuler/ }));
   expect(desktop.cancelCloudRun).toHaveBeenCalled();

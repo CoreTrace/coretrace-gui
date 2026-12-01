@@ -157,9 +157,18 @@ it("lets an open folder be resumed or analysed directly, hiding the picker", asy
   expect(fns.navigate).toHaveBeenCalledWith("workspace");
 });
 
-it("shows an empty state until an analysis exists", () => {
-  const fns = handlers();
-  render(<Dashboard cloud={cloud()} workspace={null} {...fns} />);
+it("shows the empty state after a signed-in history request succeeds", () => {
+  render(
+    <Dashboard
+      cloud={cloud({
+        me: { principal: { kind: "user" }, orgs: [] } as never,
+        org: "alpha",
+        states: { jobs: { loading: false, ready: true, error: "" } },
+      })}
+      workspace={null}
+      {...handlers()}
+    />,
+  );
   expect(screen.getByText("Aucune analyse à afficher.")).toBeDefined();
 });
 
@@ -201,7 +210,17 @@ it("names a job by its repository, falling back to its label, then to imported s
       runs: [],
     },
   ] as unknown as Job[];
-  render(<Dashboard cloud={cloud({ jobs })} workspace={null} {...fns} />);
+  render(
+    <Dashboard
+      cloud={cloud({
+        jobs,
+        me: { principal: { kind: "user" }, orgs: [] } as never,
+        org: "alpha",
+      })}
+      workspace={null}
+      {...fns}
+    />,
+  );
   expect(screen.getByText("CoreTrace/gui")).toBeDefined();
   expect(screen.getByText("uploaded.zip")).toBeDefined();
   expect(screen.getByText("Sources importées")).toBeDefined();
@@ -229,7 +248,17 @@ it("hands the selected job back, and only that one, when a row is clicked", asyn
       runs: [],
     },
   ] as unknown as Job[];
-  render(<Dashboard cloud={cloud({ jobs })} workspace={null} {...fns} />);
+  render(
+    <Dashboard
+      cloud={cloud({
+        jobs,
+        me: { principal: { kind: "user" }, orgs: [] } as never,
+        org: "alpha",
+      })}
+      workspace={null}
+      {...fns}
+    />,
+  );
   await userEvent.click(screen.getByText("second"));
   expect(fns.selectJob).toHaveBeenCalledWith(jobs[1]);
   expect(fns.selectJob).toHaveBeenCalledTimes(1);
@@ -245,6 +274,83 @@ it("only ever shows the ten most recent jobs", () => {
     label: `job-${i}`,
     runs: [],
   })) as unknown as Job[];
-  render(<Dashboard cloud={cloud({ jobs })} workspace={null} {...fns} />);
+  render(
+    <Dashboard
+      cloud={cloud({
+        jobs,
+        me: { principal: { kind: "user" }, orgs: [] } as never,
+        org: "alpha",
+      })}
+      workspace={null}
+      {...fns}
+    />,
+  );
   expect(screen.getAllByRole("button", { name: /job-/ })).toHaveLength(10);
+});
+
+it("shows a recent offline run without cloud-history empty messaging", async () => {
+  const openLocalRun = vi.fn();
+  const run = {
+    id: "run",
+    label: "src/engine.c",
+    startedAt: 1,
+    files: 1,
+    exitCode: 0,
+    reportAvailable: true,
+    reported: false,
+    warnings: [],
+    cancelled: false,
+  };
+  render(
+    <Dashboard
+      cloud={cloud()}
+      workspace={workspace}
+      {...handlers()}
+      localHistory={[run]}
+      openLocalRun={openLocalRun}
+    />,
+  );
+  expect(screen.queryByText("Aucune analyse à afficher.")).toBeNull();
+  expect(
+    screen.queryByRole("heading", { name: "Analyses récentes" }),
+  ).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /src\/engine\.c/ }));
+  expect(openLocalRun).toHaveBeenCalledWith(run);
+});
+
+it("shows separate quota and history states with scoped retry", async () => {
+  const refresh = vi.fn();
+  const scope = {
+    me: { principal: { kind: "user" }, orgs: [] } as never,
+    org: "alpha",
+    refresh,
+  };
+  const handlersForView = handlers();
+  const loading = { loading: true, ready: false, error: "" };
+  const { rerender } = render(
+    <Dashboard
+      cloud={cloud({ ...scope, states: { limits: loading, jobs: loading } })}
+      workspace={null}
+      {...handlersForView}
+    />,
+  );
+  expect(screen.getAllByRole("status")).toHaveLength(2);
+  expect(screen.queryByText("Aucune analyse à afficher.")).toBeNull();
+  rerender(
+    <Dashboard
+      cloud={cloud({
+        ...scope,
+        states: {
+          limits: { loading: false, ready: false, error: "quota offline" },
+          jobs: { loading: false, ready: true, error: "" },
+        },
+      })}
+      workspace={null}
+      {...handlersForView}
+    />,
+  );
+  expect(screen.getByRole("alert").textContent).toContain("quota offline");
+  expect(screen.getByText("Aucune analyse à afficher.")).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Réessayer" }));
+  expect(refresh).toHaveBeenCalledWith(["limits"]);
 });

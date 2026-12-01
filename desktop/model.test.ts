@@ -63,6 +63,18 @@ describe("report decoding", () => {
       "Format de rapport",
     );
   });
+  it("distinguishes a valid clean result from empty or malformed artifacts", () => {
+    expect(parseFindings('{"runs":[{"results":[]}]}')).toEqual([]);
+    expect(parseFindings('{"findings":[]}')).toEqual([]);
+    for (const body of [
+      "",
+      "  ",
+      '{"runs":[null]}',
+      '{"findings":[{"malformed":true}]}',
+    ]) {
+      expect(() => parseFindings(body)).toThrow();
+    }
+  });
   const finding = {
     rule_id: "bounds",
     level: "warning",
@@ -99,7 +111,7 @@ describe("report decoding", () => {
   it("reads canonical reports without interpreting tool text", () => {
     expect(
       parseFindings(
-        JSON.stringify({ findings: [finding, { message: "invalid" }] }),
+        JSON.stringify({ findings: [finding, { message: 0 }] }),
         "stack",
       ),
     ).toEqual([
@@ -117,6 +129,47 @@ describe("report decoding", () => {
     expect(
       parseFindings(`${JSON.stringify(finding)}\n{"unfinished":`),
     ).toHaveLength(1);
+  });
+  it("preserves provenance for flat and SARIF findings without locations", () => {
+    const flat = parseFindings(
+      JSON.stringify({
+        findings: [
+          {
+            rule_id: "R1",
+            message: "No location",
+            level: "warning",
+            tool: "stack",
+          },
+        ],
+      }),
+      undefined,
+      "cloud",
+    );
+    const sarif = parseFindings(
+      JSON.stringify({
+        runs: [
+          {
+            tool: { driver: { name: "stack" } },
+            results: [
+              {
+                ruleId: "R1",
+                message: { text: "No location" },
+                level: "warning",
+              },
+            ],
+          },
+        ],
+      }),
+      undefined,
+      "cloud",
+    );
+    expect(flat).toEqual(sarif);
+    expect(flat[0]).toMatchObject({
+      message: "No location",
+      path: "",
+      tool: "stack",
+      origin: "cloud",
+    });
   });
   it("reads SARIF file and line for editor navigation", () => {
     const report = {

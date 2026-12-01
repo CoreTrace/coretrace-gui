@@ -10,11 +10,13 @@ const PAGE = 6;
 export function Repositories({
   cloud,
   clone,
+  openCopy,
   analyse,
   notify,
 }: {
   cloud: CloudModel;
   clone: (name?: string) => void;
+  openCopy: (name: string) => void;
   analyse: (repo: Repository) => void;
   notify: (message: string) => void;
 }) {
@@ -129,6 +131,14 @@ export function Repositories({
       {cloud.repositories.length && !matching.length ? (
         <p role="status">Aucun dépôt ne correspond à la recherche.</p>
       ) : null}
+      {cloud.states?.repositories?.loading && (
+        <p role="status">Chargement des dépôts…</p>
+      )}
+      {cloud.states?.repositories?.error && (
+        <p className="notice" role="status">
+          Liste de dépôts incomplète. {cloud.states.repositories.error}
+        </p>
+      )}
       {cloud.repositories.length ? (
         <>
           <div className="repository-grid">
@@ -151,7 +161,11 @@ export function Repositories({
                         ? "Déjà cloné sur cette machine"
                         : "Ouvre une copie existante ou clone le dépôt sur cette machine"
                     }
-                    onClick={() => clone(repo.full_name)}
+                    onClick={() =>
+                      cloned?.includes(repo.full_name)
+                        ? openCopy(repo.full_name)
+                        : clone(repo.full_name)
+                    }
                   >
                     {cloned?.includes(repo.full_name)
                       ? "Ouvrir"
@@ -189,7 +203,8 @@ export function Repositories({
             </button>
           )}
         </>
-      ) : (
+      ) : cloud.states?.repositories?.loading ||
+        cloud.states?.repositories?.error ? null : (
         <div className="empty">
           <FolderGit2 size={36} />
           <h2>

@@ -1,5 +1,12 @@
-import { forwardRef, useImperativeHandle } from "react";
 import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+import {
+  act,
   cleanup,
   render,
   screen,
@@ -11,7 +18,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, test, vi } from "vitest";
 import App from "./App";
 import { ConfirmProvider } from "./components/Dialog";
 import { desktop } from "./bridge";
-import type { Workspace } from "./types";
+import type { FindingSource, Workspace } from "./types";
 
 const workspaceA: Workspace = { id: "w1", name: "alpha", path: "/work/alpha" };
 const workspaceB: Workspace = { id: "w2", name: "beta", path: "/work/beta" };
@@ -22,6 +29,7 @@ type CloseHandler = (event: {
 let closeHandler: CloseHandler | undefined;
 const destroy = vi.fn(() => Promise.resolve());
 const saveDrafts = vi.fn<() => Promise<void>>();
+const editorOpen = vi.fn<(path: string, line: number) => Promise<void>>();
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
@@ -38,20 +46,41 @@ vi.mock("./features/WorkspaceEditor", () => ({
   WorkspaceEditor: forwardRef(function FakeEditor(
     props: {
       dirtyChanged: (dirty: boolean) => void;
+      workspace: Workspace;
+      restore?: { paths: string[]; active: string };
+      onReady?: () => void;
       run: (path?: string) => void;
     },
-    ref: React.Ref<{ open: () => Promise<void> }>,
+    ref: React.Ref<{ open: (path: string, line: number) => Promise<void> }>,
   ) {
+    const [modified, setModified] = useState(false);
+    const draft = useRef(false);
+    useEffect(() => props.onReady?.(), []);
     useImperativeHandle(ref, () => ({
-      open: vi.fn(),
-      saveDrafts,
-      hasDrafts: () => false,
+      open: editorOpen,
+      saveDrafts: async () => {
+        await saveDrafts();
+        draft.current = false;
+        setModified(false);
+        props.dirtyChanged(false);
+      },
+      hasDrafts: () => draft.current,
     }));
     return (
       <>
-        <button onClick={() => props.dirtyChanged(true)}>
+        <button
+          onClick={() => {
+            draft.current = true;
+            setModified(true);
+            props.dirtyChanged(true);
+          }}
+        >
           Modifier le fichier
         </button>
+        <span>
+          {props.workspace.name}: {modified ? "brouillon" : "inchangé"}
+        </span>
+        {props.restore?.active && <span>Onglet {props.restore.active}</span>}
         <button onClick={() => props.run("main.c")}>
           Lancer l’analyse sur ce fichier
         </button>
@@ -65,21 +94,48 @@ vi.mock("./features/Dashboard", () => ({
   ),
 }));
 vi.mock("./features/Repositories", () => ({ Repositories: () => null }));
-vi.mock("./features/Analyses", () => ({ Analyses: () => null }));
+vi.mock("./features/Analyses", () => ({
+  Analyses: (props: {
+    openFinding: (path: string, line: number, source: FindingSource) => void;
+  }) => (
+    <button
+      onClick={() =>
+        props.openFinding("src/main.cpp", 21, {
+          kind: "workspace",
+          workspace: workspaceB,
+        })
+      }
+    >
+      Ouvrir le résultat de beta
+    </button>
+  ),
+}));
 vi.mock("./features/Settings", () => ({ Settings: () => null }));
 vi.mock("./bridge", () => ({
   native: true,
   desktop: {
     status: vi.fn(),
+    readCloud: vi.fn(),
+    login: vi.fn(),
+    pollLogin: vi.fn(),
+    cancelLogin: vi.fn(),
+    startCloudRun: vi.fn(),
     restoreSession: vi.fn(),
+    checkUpdate: vi.fn(),
+    downloadUpdate: vi.fn(),
+    installUpdate: vi.fn(),
     cloudRunStatus: vi.fn(),
+    confirmCloudRun: vi.fn(),
+    cancelCloudRun: vi.fn(),
     chooseWorkspace: vi.fn(),
     closeWorkspace: vi.fn(),
     cancelLocal: vi.fn(),
     localHistory: vi.fn(),
+    read: vi.fn(),
     analyserStatus: vi.fn(),
     installAnalyser: vi.fn(),
     analyseLocalFolder: vi.fn(),
+    localAnalysisProgress: vi.fn(),
     probeTools: vi.fn(),
   },
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -95,7 +151,10 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
   saveDrafts.mockResolvedValue(undefined);
+  vi.mocked(desktop.checkUpdate).mockResolvedValue(null);
+  editorOpen.mockResolvedValue(undefined);
   vi.mocked(desktop.status).mockResolvedValue({
     signedIn: false,
     baseUrl: "https://api.coretrace.fr/v1",
@@ -110,7 +169,10 @@ beforeEach(() => {
     installedVersion: null,
     received: null,
   });
-  vi.mocked(desktop.probeTools).mockResolvedValue([]);
+  vi.mocked(desktop.probeTools).mockResolvedValue([
+    { name: "cppcheck", found: true },
+  ]);
+  vi.mocked(desktop.cancelLogin).mockResolvedValue(undefined);
   vi.mocked(desktop.analyseLocalFolder).mockResolvedValue({
     runId: "1",
     exitCode: 0,
@@ -120,6 +182,7 @@ beforeEach(() => {
     stderr: "",
     cancelled: false,
   });
+  vi.mocked(desktop.localAnalysisProgress).mockResolvedValue(null);
   vi.mocked(desktop.closeWorkspace).mockResolvedValue([]);
   vi.mocked(desktop.cancelLocal).mockResolvedValue();
   closeHandler = undefined;
@@ -132,7 +195,7 @@ async function openWorkspaceA(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByText("Modifier le fichier");
 }
 
-it("declines to switch folders until unsaved changes are confirmed away", async () => {
+it("preserves dirty buffers while switching between roots and offers save all on close", async () => {
   const user = userEvent.setup();
   render(
     <ConfirmProvider>
@@ -140,50 +203,72 @@ it("declines to switch folders until unsaved changes are confirmed away", async 
     </ConfirmProvider>,
   );
   await openWorkspaceA(user);
-  await user.click(screen.getByText("Modifier le fichier"));
-
-  await user.click(
-    screen.getByTitle("Ouvrir un autre dossier dans cet espace de travail"),
-  );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Changer de dossier ?",
-  });
-  await user.click(within(dialog).getByText("Annuler"));
-
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // Only the first, original open — the declined switch never asked again.
-  expect(desktop.chooseWorkspace).toHaveBeenCalledTimes(1);
-});
-
-it("switches folders once discarding unsaved changes is confirmed", async () => {
-  const user = userEvent.setup();
-  render(
-    <ConfirmProvider>
-      <App />
-    </ConfirmProvider>,
-  );
-  await openWorkspaceA(user);
-  await user.click(screen.getByText("Modifier le fichier"));
-
+  await user.click(screen.getByRole("button", { name: "Modifier le fichier" }));
   vi.mocked(desktop.chooseWorkspace).mockResolvedValueOnce(workspaceB);
   await user.click(
     screen.getByTitle("Ouvrir un autre dossier dans cet espace de travail"),
   );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Changer de dossier ?",
-  });
-  await user.click(within(dialog).getByText("Changer de dossier"));
+  await screen.findByText("beta: inchangé");
+  await user.click(screen.getByRole("button", { name: "Modifier le fichier" }));
+  const selector = screen.getByRole("combobox", { name: "Dossier actif" });
+  await user.selectOptions(selector, "w1");
+  expect(screen.getByText("alpha: brouillon")).toBeDefined();
+  await user.selectOptions(selector, "w2");
+  expect(screen.getByText("beta: brouillon")).toBeDefined();
+  expect(screen.queryByRole("dialog")).toBeNull();
 
-  await waitFor(() =>
-    expect(
-      (
-        screen.getByRole("combobox", {
-          name: "Dossier actif",
-        }) as HTMLSelectElement
-      ).value,
-    ).toBe("w2"),
+  const close = screen.getByTitle("Fermer beta");
+  await user.click(close);
+  let dialog = await screen.findByRole("dialog", {
+    name: "Fermer le dossier ?",
+  });
+  await user.click(within(dialog).getByRole("button", { name: "Annuler" }));
+  expect(desktop.closeWorkspace).not.toHaveBeenCalled();
+  await user.click(close);
+  dialog = await screen.findByRole("dialog", { name: "Fermer le dossier ?" });
+  expect(
+    within(dialog).getByRole("button", { name: "Abandonner" }),
+  ).toBeDefined();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Tout enregistrer" }),
   );
-  expect(desktop.chooseWorkspace).toHaveBeenCalledTimes(2);
+  expect(saveDrafts).toHaveBeenCalledOnce();
+  await waitFor(() =>
+    expect(desktop.closeWorkspace).toHaveBeenCalledWith("w2"),
+  );
+});
+
+it("restores active root and tab after loading Home without mounting the editor", async () => {
+  localStorage.setItem(
+    "coretrace.editor-session",
+    JSON.stringify({
+      active: workspaceB.path,
+      tabs: { [workspaceB.path]: { paths: ["main.c"], active: "main.c" } },
+    }),
+  );
+  vi.mocked(desktop.restoreSession).mockResolvedValue({
+    workspaces: [workspaceA, workspaceB],
+    analyser: null,
+  });
+  const user = userEvent.setup();
+  const { container } = render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await waitFor(() => expect(desktop.localHistory).toHaveBeenCalledWith("w2"));
+  expect(container.textContent).not.toContain("Modifier le fichier");
+  expect(container.querySelector("[hidden] .job-rows")).toBeNull();
+  expect(container.querySelector("[hidden] .page-heading")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Espace de code" }));
+  expect(
+    (
+      screen.getByRole("combobox", {
+        name: "Dossier actif",
+      }) as HTMLSelectElement
+    ).value,
+  ).toBe("w2");
+  expect(await screen.findByText("Onglet main.c")).toBeDefined();
 });
 
 it("blocks a native close request while work would be lost, and closes once confirmed", async () => {
@@ -206,6 +291,42 @@ it("blocks a native close request while work would be lost, and closes once conf
   await user.click(within(dialog).getByText("Quitter"));
 
   await waitFor(() => expect(destroy).toHaveBeenCalled());
+});
+
+it("lets the user keep editing during an update and rechecks drafts before installing", async () => {
+  vi.mocked(desktop.checkUpdate).mockResolvedValue("9.0.0");
+  let finishDownload!: () => void;
+  vi.mocked(desktop.downloadUpdate).mockImplementation((_version, progress) => {
+    progress({ received: 1024, total: 2048 });
+    return new Promise((resolve) => {
+      finishDownload = resolve;
+    });
+  });
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await openWorkspaceA(user);
+  await user.click(await screen.findByText("Télécharger la mise à jour"));
+  expect(screen.getByRole("progressbar")).toBeDefined();
+  await user.click(screen.getByText("Modifier le fichier"));
+  await act(async () => finishDownload());
+  const install = await screen.findByRole("button", {
+    name: "Installer et redémarrer",
+  });
+  await user.click(install);
+  await user.click(within(screen.getByRole("dialog")).getByText("Annuler"));
+  expect(desktop.installUpdate).not.toHaveBeenCalled();
+  await user.click(install);
+  saveDrafts.mockRejectedValueOnce(new Error("Conflit sur disque"));
+  await user.click(screen.getByText("Enregistrer et redémarrer"));
+  expect(await screen.findByText("Conflit sur disque")).toBeDefined();
+  expect(desktop.installUpdate).not.toHaveBeenCalled();
+  await user.click(install);
+  await user.click(screen.getByText("Enregistrer et redémarrer"));
+  expect(desktop.installUpdate).toHaveBeenCalledWith("9.0.0");
 });
 
 it("lets a native close request through when nothing would be lost", async () => {
@@ -321,12 +442,33 @@ it("discloses the first download before consent then runs the selected folder", 
   expect(desktop.installAnalyser).toHaveBeenCalledWith("v0.85.0");
 });
 
-it("uses an existing analyser without updating it for a new run", async () => {
+it("shows folder progress and defers update installation until local work finishes", async () => {
+  vi.mocked(desktop.checkUpdate).mockResolvedValue("9.0.0");
+  vi.mocked(desktop.downloadUpdate).mockResolvedValue(undefined);
   vi.mocked(desktop.analyserStatus).mockResolvedValue({
     available: { version: "v0.85.0", bytes: 96_946_015 },
     path: "/app/analyser/bin/ctrace",
     installedVersion: "v0.84.0",
     received: null,
+  });
+  let finish = () => {};
+  vi.mocked(desktop.analyseLocalFolder).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () =>
+        resolve({
+          runId: "run",
+          exitCode: 0,
+          report: null,
+          stdout: "",
+          stderr: "",
+          cancelled: false,
+        });
+    }),
+  );
+  const progress = vi.mocked(desktop.localAnalysisProgress);
+  progress.mockResolvedValue({
+    discovering: true,
+    counts: { discovered: 14, completed: 0, skipped: 0, failed: 0 },
   });
   const user = userEvent.setup();
   render(
@@ -345,7 +487,31 @@ it("uses an existing analyser without updating it for a new run", async () => {
   await waitFor(() =>
     expect(desktop.analyseLocalFolder).toHaveBeenCalledWith("w1"),
   );
+  await user.click(await screen.findByText("Télécharger la mise à jour"));
+  const restart = await screen.findByRole("button", {
+    name: "Installer et redémarrer",
+  });
+  expect((restart as HTMLButtonElement).disabled).toBe(true);
+  await user.click(restart);
+  expect(desktop.installUpdate).not.toHaveBeenCalled();
   expect(desktop.installAnalyser).not.toHaveBeenCalled();
+  expect(
+    await screen.findByText(/Découverte des sources.*14 découverts/),
+  ).toBeDefined();
+  progress.mockResolvedValue({
+    discovering: false,
+    counts: { discovered: 14, completed: 3, skipped: 1, failed: 2 },
+  });
+  expect(
+    await screen.findByText(
+      /3 terminés.*1 ignorés.*2 en échec/,
+      {},
+      { timeout: 2500 },
+    ),
+  ).toBeDefined();
+  await act(async () => finish());
+  expect(screen.queryByText(/14 découverts/)).toBeNull();
+  expect((restart as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("keeps the launch dialog and stops the run when saving fails", async () => {
@@ -377,4 +543,183 @@ it("keeps the launch dialog and stops the run when saving fails", async () => {
     await within(dialog).findByText("Conflit d’enregistrement"),
   ).toBeDefined();
   expect(desktop.analyseLocalFolder).not.toHaveBeenCalled();
+});
+
+it("shows the reviewed quote in the global toast and dismisses its expiry notice", async () => {
+  const expiry = Date.now() + 60_000;
+  vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
+    phase: "quoted",
+    org: "quote-org",
+    job: "job-42",
+    ctu: 0,
+    deadline: new Date(expiry).toISOString(),
+  });
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  expect(
+    (await screen.findByText(/0 CTU seront débités/)).textContent,
+  ).toBeDefined();
+  expect(
+    screen.getByText(/Organisation : quote-org.*Valable jusqu’au/),
+  ).toBeDefined();
+  const now = vi.spyOn(Date, "now").mockReturnValue(expiry);
+  try {
+    await act(() => window.dispatchEvent(new Event("focus")));
+  } finally {
+    now.mockRestore();
+  }
+  vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
+    phase: "expired",
+    org: "quote-org",
+    job: "job-42",
+  });
+  const expired = await screen.findByText(/Le devis pour quote-org a expiré/);
+  expect(screen.queryByText(/0 CTU seront débités/)).toBeNull();
+  expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Fermer le message" }));
+  expect(expired.isConnected).toBe(false);
+});
+
+it("can stop a cloud run from the footer while confirmation is pending", async () => {
+  const status = vi.mocked(desktop.cloudRunStatus);
+  status.mockResolvedValue({
+    phase: "quoted",
+    org: "quote-org",
+    job: "job-42",
+    ctu: 3,
+    deadline: null,
+  });
+  let finishConfirmation = () => {};
+  vi.mocked(desktop.confirmCloudRun).mockReturnValue(
+    new Promise((resolve) => {
+      finishConfirmation = resolve;
+    }),
+  );
+  vi.mocked(desktop.cancelCloudRun).mockImplementation(async () => {
+    status.mockResolvedValue({ phase: "stop_requested" });
+  });
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Lancer l’analyse" }),
+  );
+  status.mockResolvedValue({ phase: "running", job: "job-42" });
+  const stop = await screen.findByRole(
+    "button",
+    { name: "Annuler" },
+    { timeout: 2500 },
+  );
+  await user.click(stop);
+  expect(desktop.cancelCloudRun).toHaveBeenCalledWith(undefined);
+  expect(await screen.findByText("Arrêt demandé…")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Annuler" })).toBeNull();
+  status.mockResolvedValue({ phase: "cancelled", spent: true });
+  await act(async () => finishConfirmation());
+  expect(
+    await screen.findByText(
+      /Les CTU réservés suivent les règles de la plateforme/,
+    ),
+  ).toBeDefined();
+});
+
+it("opens a finding in its producing workspace and preserves the report on failure", async () => {
+  vi.mocked(desktop.restoreSession).mockResolvedValue({
+    analyser: null,
+    workspaces: [workspaceA, workspaceB],
+  });
+  vi.mocked(desktop.read).mockResolvedValue({
+    content: "int main() {}",
+    revision: "x",
+  });
+  editorOpen.mockRejectedValueOnce(
+    new Error("Le fichier ne peut pas être ouvert"),
+  );
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await user.click(await screen.findByRole("button", { name: "Analyses" }));
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir le résultat de beta" }),
+  );
+  await screen.findByText("Le fichier ne peut pas être ouvert");
+  expect(desktop.read).toHaveBeenCalledWith(workspaceB.id, "src/main.cpp");
+  expect(editorOpen).toHaveBeenCalledWith("src/main.cpp", 21);
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir le résultat de beta" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Revenir aux résultats" }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Ouvrir le résultat de beta" }),
+  ).toBeDefined();
+});
+
+it("returns from device sign-in to the same cloud launch before sending any files", async () => {
+  vi.mocked(desktop.status)
+    .mockResolvedValueOnce({
+      signedIn: false,
+      baseUrl: "https://api.coretrace.fr/v1",
+    })
+    .mockResolvedValueOnce({
+      signedIn: true,
+      baseUrl: "https://api.coretrace.fr/v1",
+    });
+  vi.mocked(desktop.readCloud).mockImplementation(async (resource) =>
+    resource === "me"
+      ? {
+          principal: { kind: "user" },
+          orgs: [{ id: "org", slug: "alpha-cloud" }],
+        }
+      : [],
+  );
+  vi.mocked(desktop.login).mockResolvedValue({
+    userCode: "XXXX-XXXX",
+    verificationUri: "https://example.test/verify",
+    interval: 1,
+    expiresIn: 60,
+  });
+  vi.mocked(desktop.pollLogin).mockResolvedValueOnce(true);
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await openWorkspaceA(user);
+  await user.click(screen.getByText("Lancer l’analyse sur ce fichier"));
+  let launch = await screen.findByRole("dialog", { name: "Analyser alpha ?" });
+  expect(launch.textContent).toContain("/work/alpha");
+  await user.click(
+    within(launch).getByRole("button", { name: "Se connecter à CoreTrace" }),
+  );
+  expect(screen.queryByRole("dialog", { name: "Analyser alpha ?" })).toBeNull();
+  expect(
+    screen.getByRole("dialog", { name: "Connexion à CoreTrace" }),
+  ).toBeDefined();
+  launch = await screen.findByRole(
+    "dialog",
+    { name: "Analyser alpha ?" },
+    { timeout: 3000 },
+  );
+  expect(launch.textContent).toContain("main.c");
+  expect(
+    within(launch).getByRole("button", {
+      name: /calculer le devis.*alpha-cloud/,
+    }),
+  ).toBeDefined();
+  expect(launch.textContent).toContain("Vous confirmez les CTU");
+  expect(desktop.startCloudRun).not.toHaveBeenCalled();
+  expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
 });

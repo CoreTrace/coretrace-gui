@@ -43,7 +43,12 @@ function cloud(overrides: Partial<CloudModel> = {}): CloudModel {
 }
 
 function handlers() {
-  return { clone: vi.fn(), analyse: vi.fn(), notify: vi.fn() };
+  return {
+    openCopy: vi.fn(),
+    clone: vi.fn(),
+    analyse: vi.fn(),
+    notify: vi.fn(),
+  };
 }
 
 it("says there is nothing to see yet, and why, when signed in with no repositories", () => {
@@ -135,7 +140,7 @@ it("offers to clone what is not yet on this machine, and to open what already is
   ).toBeDefined();
 
   await userEvent.click(screen.getByRole("button", { name: "Ouvrir" }));
-  expect(fns.clone).toHaveBeenCalledWith("CoreTrace/gui");
+  expect(fns.openCopy).toHaveBeenCalledWith("CoreTrace/gui");
 
   await userEvent.click(
     screen.getByRole("button", { name: "Cloner et ouvrir" }),

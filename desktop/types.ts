@@ -23,7 +23,13 @@ export interface Document {
   content: string;
   revision: string;
 }
-/** A local run as the history keeps it: what ran, when, and its report. */
+export interface LocalCoverage {
+  valid: number;
+  absent: number;
+  unavailable: number;
+  unreadable: number;
+}
+/** A local run as the history keeps it. The selected body is loaded separately. */
 export interface LocalRun {
   id: string;
   startedAt: number;
@@ -32,19 +38,39 @@ export interface LocalRun {
   exitCode: number | null;
   cancelled: boolean;
   warnings: string[];
-  report: string | null;
+  reportAvailable: boolean;
+  reportUnavailable?: "sizeLimit" | "retentionBudget" | "storageError";
+  artifactsAvailable?: boolean;
+  coverage?: LocalCoverage | null;
   /** Whether a report of this run was sent to the team. */
   reported: boolean;
 }
+export interface LocalFolderCounts {
+  discovered: number;
+  completed: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface LocalFolderProgress {
+  discovering: boolean;
+  counts: LocalFolderCounts;
+}
+
 export interface LocalResult {
   /** The history entry this result became; a report refers to it. */
   runId: string;
   warnings?: string[];
+  coverage?: LocalCoverage | null;
+  historical?: LocalRun;
+  artifactsAvailable?: boolean;
+  historyReportError?: string;
   exitCode: number | null;
   stdout: string;
   stderr: string;
   report: string | null;
   cancelled: boolean;
+  counts?: LocalFolderCounts | null;
 }
 /** Whether a tool ctrace calls can be found on this machine. */
 export interface ToolStatus {
@@ -68,7 +94,18 @@ export interface DeviceCode {
   interval: number;
   expiresIn: number;
 }
+export type CloudReport =
+  | { kind: "available"; text: string }
+  | { kind: "unavailable"; reason: string }
+  | { kind: "unreadable"; reason: string };
+
+export type FindingSource =
+  | { kind: "workspace"; workspace: Workspace; historical?: boolean }
+  | { kind: "revision"; repository: string; host: string; commit: string }
+  | { kind: "unknown" };
+
 export interface Finding {
+  id?: string;
   rule: string;
   level: string;
   path: string;
@@ -85,11 +122,21 @@ export type Page =
 export type CloudPhase =
   | { phase: "idle" }
   | { phase: "packing"; files: number; bytes: number }
-  | { phase: "uploading"; files: number; total: number }
+  | { phase: "uploading"; files: number; total: number; transferred: number }
   | { phase: "verifying" }
   | { phase: "quoting" }
-  | { phase: "quoted"; job: string; ctu: number; deadline: string }
+  | {
+      phase: "quoted";
+      job: string;
+      ctu: number;
+      org: string;
+      deadline: string | null;
+    }
+  | { phase: "expired"; job: string; org: string }
   | { phase: "running"; job: string }
+  | { phase: "stop_requested" }
   | { phase: "done"; job: string }
   | { phase: "failed"; reason: string }
+  | { phase: "rejected"; job: string; reason: string }
+  | { phase: "detached"; job: string; reason: string }
   | { phase: "cancelled"; spent: boolean };

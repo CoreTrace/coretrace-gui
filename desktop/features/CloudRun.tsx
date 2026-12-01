@@ -3,6 +3,8 @@ import {
   type CloudRunModel,
   describe,
   elapsed,
+  quoteDetails,
+  quoteExpiredMessage,
   running as active,
 } from "../useCloudRun";
 
@@ -45,7 +47,8 @@ export function CloudRun({
 }) {
   const { phase, seconds, busy } = run;
   const startRun = () => void run.start(workspace, org);
-  const stop = () => void run.cancel(org);
+  const stop = () =>
+    void run.cancel(phase.phase === "quoted" ? phase.job : undefined);
 
   // Nothing has happened and this panel cannot start anything: showing an
   // empty box headed "Analyser dans le cloud" only competes with the button
@@ -62,7 +65,7 @@ export function CloudRun({
         </p>
       )}
 
-      {showStart && phase.phase === "idle" && (
+      {showStart && (phase.phase === "idle" || phase.phase === "expired") && (
         <button
           className="primary"
           disabled={busy || !org}
@@ -74,7 +77,7 @@ export function CloudRun({
       )}
 
       {active(phase) && phase.phase !== "running" && (
-        <p role="status">
+        <p>
           <Loader2 size={14} className="spin" /> {describe(phase, seconds)}
         </p>
       )}
@@ -82,19 +85,24 @@ export function CloudRun({
       {phase.phase === "quoted" && (
         <p role="status">
           <Cloud size={14} /> {phase.ctu.toLocaleString("fr-FR")} CTU pour cette
-          analyse. Rien n’a encore été débité.
+          analyse. Rien n’a encore été débité.{" "}
+          <span>{quoteDetails(phase)}</span>
           <button
             className="primary"
             disabled={busy}
-            onClick={() => void run.approve(org)}
+            onClick={() => void run.approve(phase.job)}
           >
             Confirmer le devis
           </button>
         </p>
       )}
 
+      {phase.phase === "expired" && (
+        <p role="status">{quoteExpiredMessage(phase.org)}</p>
+      )}
+
       {phase.phase === "running" && (
-        <p role="status">
+        <p>
           <Loader2 size={14} className="spin" />{" "}
           {describe(phase, seconds, typical)}
           {typical !== undefined && (
@@ -115,29 +123,33 @@ export function CloudRun({
           )}
         </p>
       )}
-      {phase.phase === "failed" && (
+      {(phase.phase === "failed" || phase.phase === "rejected") && (
         <p role="alert" className="error">
-          {phase.reason}
+          {phase.phase === "failed" ? phase.reason : describe(phase, 0)}
           {retryLocally && (
             <button onClick={retryLocally}>Réessayer sur cette machine</button>
           )}
         </p>
       )}
-      {phase.phase === "cancelled" && (
+      {phase.phase === "detached" && (
         <p role="status">
-          Analyse annulée.{" "}
-          {phase.spent
-            ? "Elle avait déjà été lancée : les CTU réservés suivent les règles de la plateforme."
-            : "Aucun CTU n’a été débité."}
+          {describe(phase, 0)}
+          {openResult && (
+            <button onClick={() => openResult(phase.job)}>
+              Voir le statut
+            </button>
+          )}
         </p>
       )}
+      {phase.phase === "cancelled" && <p role="status">{describe(phase, 0)}</p>}
 
-      {(active(phase) || phase.phase === "quoted") && (
-        <button onClick={() => void stop()}>
-          <XCircle size={15} />
-          Annuler
-        </button>
-      )}
+      {(active(phase) || phase.phase === "quoted") &&
+        phase.phase !== "stop_requested" && (
+          <button disabled={phase.phase === "quoted" && busy} onClick={stop}>
+            <XCircle size={15} />
+            {phase.phase === "quoted" ? "Refuser" : "Annuler"}
+          </button>
+        )}
     </section>
   );
 }

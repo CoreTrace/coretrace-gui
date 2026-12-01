@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { translateError } from "./errors";
 import type {
   CloudPhase,
@@ -6,8 +6,10 @@ import type {
   Document,
   FileEntry,
   Job,
+  LocalFolderProgress,
   LocalResult,
   LocalRun,
+  CloudReport,
   ReportBody,
   ToolStatus,
   Workspace,
@@ -35,15 +37,26 @@ function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   return invoke<T>(command, args);
 }
 export const desktop = {
+  checkUpdate: () => call<string | null>("check_desktop_update"),
+  downloadUpdate: (
+    version: string,
+    receive: (value: { received: number; total: number | null }) => void,
+  ) => {
+    const progress = new Channel<{ received: number; total: number | null }>();
+    progress.onmessage = receive;
+    return call<void>("download_desktop_update", { version, progress });
+  },
+  installUpdate: (version: string) =>
+    call<void>("install_desktop_update", { version }),
   chooseWorkspace: () => call<Workspace | null>("choose_workspace"),
   /** Starts a cloud run on the open folder; it stops at the quote. */
   startCloudRun: (workspaceId: string, org: string, tools: string[] = []) =>
     call<void>("cloud_run_start", { workspaceId, org, tools }),
   cloudRunStatus: () => call<CloudPhase>("cloud_run_status"),
   /** Approves the quote. This is the call that spends CTU. */
-  confirmCloudRun: (org: string) => call<void>("cloud_run_confirm", { org }),
+  confirmCloudRun: (job: string) => call<void>("cloud_run_confirm", { job }),
   /** Stops a run, or refuses its quote; the organisation names the job. */
-  cancelCloudRun: (org?: string) => call<void>("cloud_run_cancel", { org }),
+  cancelCloudRun: (job?: string) => call<void>("cloud_run_cancel", { job }),
   /** The folders and ctrace executable the previous session left behind. */
   restoreSession: () =>
     call<{ workspaces: Workspace[]; analyser: string | null }>(
@@ -55,10 +68,15 @@ export const desktop = {
   closeWorkspace: (id: string) => call<Workspace[]>("close_workspace", { id }),
   /** Where clones are kept, for Settings to show. */
   cloneLocation: () => call<string>("clone_location"),
-  cloneRepository: (repository: string) =>
-    call<Workspace | null>("clone_repository", { repository }),
-  files: (workspaceId: string, path = "") =>
-    call<FileEntry[]>("list_files", { workspaceId, path }),
+  cloneRepository: (repository: string, existingOnly = false) =>
+    call<Workspace | null>("clone_repository", { repository, existingOnly }),
+  cancelClone: () => call<void>("cancel_clone"),
+  files: (workspaceId: string, path = "", offset = 0) =>
+    call<{ entries: FileEntry[]; total: number }>("list_files", {
+      workspaceId,
+      path,
+      offset,
+    }),
   read: (workspaceId: string, path: string) =>
     call<Document>("read_file", { workspaceId, path }),
   save: (
@@ -67,6 +85,8 @@ export const desktop = {
     content: string,
     revision: string,
   ) => call<Document>("save_file", { workspaceId, path, content, revision }),
+  saveCopy: (workspaceId: string, path: string, content: string) =>
+    call<Document>("save_file_copy", { workspaceId, path, content }),
   analyserStatus: () => call<AnalyserStatus>("analyser_status"),
   installAnalyser: (version: string) =>
     call<string>("install_analyser", { version }),
@@ -76,21 +96,46 @@ export const desktop = {
   chooseAnalysisFile: (kind: keyof AnalysisOptions, clear = false) =>
     call<AnalysisOptions>("choose_analysis_file", { kind, clear }),
   /** Recent local runs of the open folder, newest first. */
+  verifyFindingSource: (
+    workspaceId: string,
+    path: string,
+    repository: string,
+    host: string,
+    commit: string,
+  ) =>
+    call<Document>("verify_finding_source", {
+      workspaceId,
+      path,
+      repository,
+      host,
+      commit,
+    }),
   localHistory: (workspaceId: string) =>
     call<LocalRun[]>("local_history", { workspaceId }),
+  openLocalArtifacts: (runId: string) =>
+    call<void>("open_local_artifacts", { runId }),
+  localHistoryReport: (workspaceId: string, runId: string) =>
+    call<string | null>("local_history_report", { workspaceId, runId }),
   /** Analyses every source file in the open folder, one after another. */
   analyseLocalFolder: (workspaceId: string) =>
     call<LocalResult>("analyse_local_folder", { workspaceId }),
+  localAnalysisProgress: () =>
+    call<LocalFolderProgress | null>("local_analysis_progress"),
   analyseLocal: (workspaceId: string, path: string) =>
     call<LocalResult>("analyse_local", { workspaceId, path }),
   /** Every file of the folder, relative, for finding one by name. */
   allFiles: (workspaceId: string) =>
-    call<string[]>("list_all_files", { workspaceId }),
+    call<{ paths: string[]; partial: boolean }>("list_all_files", {
+      workspaceId,
+    }),
   /** Which of ctrace's external tools this machine has. */
   probeTools: () => call<ToolStatus[]>("probe_tools"),
   /** Repositories already cloned here, as owner/name. */
   clonedRepositories: () => call<string[]>("cloned_repositories"),
   /** Build files at the folder's root, for a tool-failure report. */
+  supportOs: () => call<string>("support_os"),
+  supportChooseFile: (workspaceId: string) =>
+    call<string | null>("support_choose_file", { workspaceId }),
   supportCandidates: (workspaceId: string) =>
     call<{ name: string; bytes: number }[]>("support_candidates", {
       workspaceId,
@@ -135,7 +180,7 @@ export const desktop = {
   cancelCloud: (org: string, id: string) =>
     call<void>("cloud_cancel", { org, id }),
   report: (org: string, id: string, run: string) =>
-    call<string>("cloud_report", { org, id, run }),
+    call<CloudReport>("cloud_report", { org, id, run }),
   /** Opens GitHub's authorisation in the system browser; resolves with the URL. */
   connectGitHub: () => call<string>("connect_github"),
   openAccount: (page: "device" | "dashboard" | "repositories" | "settings") =>

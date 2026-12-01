@@ -49,6 +49,20 @@ pub fn validate_base(value: &str) -> Result<String, String> {
     })
 }
 impl Cloud {
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        org: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        self.0.lock().await.request(method, path, org, body).await
+    }
+
+    pub(crate) async fn http(&self) -> Client {
+        self.0.lock().await.http().clone()
+    }
+
     pub fn new() -> Result<Self, String> {
         let base = validate_base(
             &std::env::var("CORETRACE_BASE_URL").unwrap_or_else(|_| DEFAULT_API_URL.into()),
@@ -457,13 +471,21 @@ pub async fn cloud_cancel(
         )
         .await
 }
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum CloudReport {
+    Available { text: String },
+    Unavailable { reason: &'static str },
+    Unreadable { reason: &'static str },
+}
+
 #[tauri::command]
 pub async fn cloud_report(
     cloud: tauri::State<'_, Cloud>,
     org: String,
     id: String,
     run: String,
-) -> Result<String, String> {
+) -> Result<CloudReport, String> {
     let mut s = cloud.0.lock().await;
     let (status, link) = s
         .request_status(
@@ -473,10 +495,10 @@ pub async fn cloud_report(
             None,
         )
         .await?;
-    // A tool can finish having written no report — nothing to say is a result,
-    // not a failure, and showing it in red as "Not found" is a lie about the run.
     if status == 404 {
-        return Ok(r#"{"version":"2.1.0","runs":[]}"#.into());
+        return Ok(CloudReport::Unavailable {
+            reason: "Rapport introuvable sur la plateforme.",
+        });
     }
     let link = success((status, link))?;
     let uri = link["url"].as_str().ok_or("Missing report download link")?;
@@ -518,7 +540,12 @@ pub async fn cloud_report(
     {
         return Err("Report checksum mismatch".into());
     }
-    String::from_utf8(bytes).map_err(|_| "Report is not UTF-8".into())
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => CloudReport::Available { text },
+        Err(_) => CloudReport::Unreadable {
+            reason: "Le rapport n’est pas encodé en UTF-8.",
+        },
+    })
 }
 fn validate_external(value: &str) -> Result<(), String> {
     let url = url::Url::parse(value).map_err(|_| "Invalid link")?;

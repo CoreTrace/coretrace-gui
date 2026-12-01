@@ -1,13 +1,17 @@
 use crate::workspace::{resolve, root, WorkspaceState};
-use serde::Serialize;
+use serde::{de, Deserialize, Serialize};
 use std::{
+    collections::HashMap,
+    fs::File,
+    io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     time::Duration,
 };
+use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -23,7 +27,8 @@ pub struct AnalysisState {
     pub(crate) running: AtomicBool,
     /// Set when the reader stops a run. A folder is many child processes in
     /// turn, and stopping one of them is not stopping the analysis.
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
+    folder_progress: Arc<Mutex<Option<FolderProgress>>>,
 }
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,36 +53,25 @@ fn tool_path(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-fn database_contains(database: &Path, input: &Path) -> bool {
-    let Ok(metadata) = database.metadata() else {
-        return false;
-    };
+fn database_entries(database: &Path) -> Option<Vec<serde_json::Value>> {
+    let metadata = database.metadata().ok()?;
     if metadata.len() > 10 * 1024 * 1024 {
-        return false;
+        return None;
     }
-    let Ok(bytes) = std::fs::read(database) else {
-        return false;
-    };
-    let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
-        return false;
-    };
-    rows.iter().any(|row| {
-        let Some(file) = row["file"].as_str() else {
-            return false;
-        };
-        let path = PathBuf::from(file);
-        let candidate = if path.is_absolute() {
-            path
-        } else if let Some(directory) = row["directory"].as_str() {
-            PathBuf::from(directory).join(path)
-        } else {
-            return false;
-        };
-        candidate.canonicalize().is_ok_and(|path| path == input)
-    })
+    serde_json::from_slice(&std::fs::read(database).ok()?).ok()
 }
 
-fn discover_database(root: &Path, input: &Path) -> Option<PathBuf> {
+fn database_input(row: &serde_json::Value) -> Option<PathBuf> {
+    let path = PathBuf::from(row["file"].as_str()?);
+    let candidate = if path.is_absolute() {
+        path
+    } else {
+        PathBuf::from(row["directory"].as_str()?).join(path)
+    };
+    candidate.canonicalize().ok()
+}
+
+fn database_paths(root: &Path, stopped: &AtomicBool) -> Vec<PathBuf> {
     let mut folders = vec![(root.to_owned(), 0_u8)];
     let mut databases = Vec::new();
     while let Some((folder, depth)) = folders.pop() {
@@ -85,6 +79,9 @@ fn discover_database(root: &Path, input: &Path) -> Option<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
+            if stopped.load(Ordering::Acquire) {
+                return databases;
+            }
             let path = entry.path();
             if path.is_file() && entry.file_name() == "compile_commands.json" {
                 databases.push(path);
@@ -99,8 +96,39 @@ fn discover_database(root: &Path, input: &Path) -> Option<PathBuf> {
     }
     databases.sort();
     databases
+}
+
+fn discover_database(root: &Path, input: &Path) -> Option<PathBuf> {
+    database_paths(root, &AtomicBool::new(false))
         .into_iter()
-        .find(|path| database_contains(path, input))
+        .find(|path| {
+            database_entries(path).is_some_and(|rows| {
+                rows.iter()
+                    .filter_map(database_input)
+                    .any(|path| path == input)
+            })
+        })
+}
+
+fn index_databases(root: &Path, stopped: &AtomicBool) -> HashMap<PathBuf, PathBuf> {
+    let mut index = HashMap::new();
+    for database in database_paths(root, stopped) {
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        let Some(rows) = database_entries(&database) else {
+            continue;
+        };
+        for row in &rows {
+            if stopped.load(Ordering::Acquire) {
+                return index;
+            }
+            if let Some(input) = database_input(row) {
+                index.entry(input).or_insert_with(|| database.clone());
+            }
+        }
+    }
+    index
 }
 
 fn generated_database(root: &Path, input: &Path, destination: &Path) -> Result<PathBuf, String> {
@@ -162,20 +190,25 @@ pub async fn probe_tools() -> Vec<ToolStatus> {
         )
     }
     let locate = if cfg!(windows) { "where.exe" } else { "which" };
-    let mut statuses = Vec::new();
-    for tool in ["cppcheck", "tscancode", "ikos"] {
-        statuses.push(ToolStatus {
-            name: tool.into(),
-            found: found(locate, &[tool]).await,
-        });
-    }
-    // pip installs flawfinder as a module; that is how ctrace looks for it.
     let python = if cfg!(windows) { "python" } else { "python3" };
-    statuses.push(ToolStatus {
-        name: "flawfinder".into(),
-        found: found(python, &["-m", "flawfinder", "--version"]).await,
-    });
-    statuses
+    let (cppcheck, tscancode, ikos, flawfinder) = tokio::join!(
+        found(locate, &["cppcheck"]),
+        found(locate, &["tscancode"]),
+        found(locate, &["ikos"]),
+        found(python, &["-m", "flawfinder", "--version"])
+    );
+    [
+        ("cppcheck", cppcheck),
+        ("tscancode", tscancode),
+        ("ikos", ikos),
+        ("flawfinder", flawfinder),
+    ]
+    .into_iter()
+    .map(|(name, found)| ToolStatus {
+        name: name.into(),
+        found,
+    })
+    .collect()
 }
 
 #[tauri::command]
@@ -225,15 +258,78 @@ pub async fn choose_analysis_file(
     Ok(options.clone())
 }
 struct Running<'a>(&'a AnalysisState);
+impl AnalysisState {
+    fn begin(&self) -> Result<Running<'_>, String> {
+        let _cancel = self.cancel.lock().map_err(|error| error.to_string())?;
+        self.running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "An analysis is already running".to_string())?;
+        self.stopped.store(false, Ordering::Release);
+        Ok(Running(self))
+    }
+
+    fn child_cancellation(&self) -> Result<Option<oneshot::Receiver<()>>, String> {
+        let mut active = self.cancel.lock().map_err(|error| error.to_string())?;
+        if self.stopped.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let (sender, receiver) = oneshot::channel();
+        *active = Some(sender);
+        Ok(Some(receiver))
+    }
+
+    fn publish_folder_progress(&self, discovering: bool, counts: FolderCounts) {
+        if let Ok(mut progress) = self.folder_progress.lock() {
+            *progress = Some(FolderProgress {
+                discovering,
+                counts,
+            });
+        }
+    }
+}
+
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        if let Ok(mut cancel) = self.0.cancel.lock() {
-            *cancel = None;
+        let mut cancel = self
+            .0
+            .cancel
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *cancel = None;
+        if let Ok(mut progress) = self.0.folder_progress.lock() {
+            *progress = None;
         }
-        self.0.stopped.store(false, Ordering::Release);
         self.0.running.store(false, Ordering::Release);
     }
 }
+
+use crate::settings::LocalCoverage as Coverage;
+
+#[derive(Clone, Copy, Default, Serialize)]
+struct FolderCounts {
+    discovered: usize,
+    completed: usize,
+    skipped: usize,
+    failed: usize,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct FolderProgress {
+    discovering: bool,
+    counts: FolderCounts,
+}
+
+#[tauri::command]
+pub fn local_analysis_progress(
+    state: tauri::State<'_, AnalysisState>,
+) -> Result<Option<FolderProgress>, String> {
+    state
+        .folder_progress
+        .lock()
+        .map(|progress| *progress)
+        .map_err(|error| error.to_string())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultView {
@@ -245,6 +341,9 @@ pub struct ResultView {
     report: Option<String>,
     cancelled: bool,
     warnings: Vec<String>,
+    coverage: Coverage,
+    counts: Option<FolderCounts>,
+    artifacts_available: bool,
 }
 
 impl ResultView {
@@ -256,7 +355,11 @@ impl ResultView {
         files: usize,
     ) -> crate::settings::LocalRun {
         crate::settings::LocalRun {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: if self.run_id.is_empty() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                self.run_id.clone()
+            },
             started_at,
             label,
             files,
@@ -264,6 +367,11 @@ impl ResultView {
             cancelled: self.cancelled,
             warnings: self.warnings.clone(),
             report: self.report.clone(),
+            report_available: false,
+            report_bytes: None,
+            report_unavailable: None,
+            artifacts_available: self.artifacts_available,
+            coverage: Some(self.coverage.clone()),
             reported: false,
         }
     }
@@ -287,7 +395,7 @@ fn execution_warnings(stdout: &str, stderr: &str, has_report: bool) -> Vec<Strin
         warnings.push("Un ou plusieurs outils n’ont pas pu terminer l’analyse. Vérifiez leur installation, la configuration et les chemins d’inclusion dans la sortie de ctrace.".into());
     }
     if !has_report {
-        warnings.push("Aucun rapport structuré n’a été produit. L’absence de diagnostics ne confirme pas la réussite de l’analyse.".into());
+        warnings.push("Aucun rapport structuré lisible dans l’aperçu. L’absence de diagnostics ne confirme pas la réussite de l’analyse.".into());
     }
     warnings
 }
@@ -295,6 +403,7 @@ fn execution_warnings(stdout: &str, stderr: &str, has_report: bool) -> Vec<Strin
 // Some ctrace tools emit SARIF to their captured output instead of --report-file.
 fn sarif_from_output(stdout: &str, stderr: &str) -> Option<String> {
     let mut runs = Vec::new();
+    let mut parsed = false;
     for mut remaining in [stdout, stderr] {
         while !remaining.is_empty() {
             let line_end = remaining.find('\n').map_or(remaining.len(), |i| i + 1);
@@ -305,6 +414,7 @@ fn sarif_from_output(stdout: &str, stderr: &str) -> Option<String> {
                 if let Some(Ok(value)) = stream.next() {
                     if value["version"] == "2.1.0" {
                         if let Some(report_runs) = value["runs"].as_array() {
+                            parsed = true;
                             runs.extend(report_runs.iter().cloned());
                         }
                     }
@@ -315,7 +425,7 @@ fn sarif_from_output(stdout: &str, stderr: &str) -> Option<String> {
             remaining = &remaining[line_end..];
         }
     }
-    (!runs.is_empty()).then(|| serde_json::json!({"version":"2.1.0", "runs":runs}).to_string())
+    parsed.then(|| serde_json::json!({"version":"2.1.0", "runs":runs}).to_string())
 }
 
 #[tauri::command]
@@ -397,6 +507,107 @@ async fn capture(mut reader: impl AsyncRead + Unpin) -> String {
     }
     text
 }
+
+const FILE_PREVIEW_BYTES: usize = 1024 * 1024;
+const REPORT_FILE_BYTES: usize = 10 * 1024 * 1024;
+const FOLDER_LOG_BYTES: usize = 128 * 1024;
+const FOLDER_REPORT_BYTES: usize = 1024 * 1024;
+
+fn read_prefix(path: &Path, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut buffer = Vec::new();
+    File::open(path)?
+        .take((limit + 1) as u64)
+        .read_to_end(&mut buffer)?;
+    let truncated = buffer.len() > limit;
+    buffer.truncate(limit);
+    Ok((buffer, truncated))
+}
+
+fn log_preview(path: &Path) -> String {
+    let (bytes, truncated) = read_prefix(path, FILE_PREVIEW_BYTES).unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if truncated {
+        text.push_str("\n[Output truncated after 1 MiB]");
+    }
+    text
+}
+
+#[derive(Deserialize)]
+struct ReportArrays {
+    findings: Option<StreamedArray>,
+    runs: Option<StreamedArray>,
+}
+
+struct StreamedArray;
+
+impl<'de> Deserialize<'de> for StreamedArray {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ArrayVisitor;
+
+        impl<'de> de::Visitor<'de> for ArrayVisitor {
+            type Value = StreamedArray;
+
+            fn expecting(&self, description: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                description.write_str("a report array")
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(
+                self,
+                mut entries: A,
+            ) -> Result<Self::Value, A::Error> {
+                while entries.next_element::<de::IgnoredAny>()?.is_some() {}
+                Ok(StreamedArray)
+            }
+        }
+
+        deserializer.deserialize_seq(ArrayVisitor)
+    }
+}
+
+fn read_report(
+    path: &Path,
+    stdout: &str,
+    stderr: &str,
+    cancelled: bool,
+) -> (Option<String>, Coverage, bool) {
+    let mut coverage = Coverage::default();
+    if cancelled {
+        coverage.absent = 1;
+        return (None, coverage, false);
+    }
+    match read_prefix(path, REPORT_FILE_BYTES) {
+        Ok((bytes, false)) if !bytes.iter().all(u8::is_ascii_whitespace) => {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if value["findings"].is_array() || value["runs"].is_array() {
+                    coverage.valid = 1;
+                    return (String::from_utf8(bytes).ok(), coverage, false);
+                }
+            }
+            coverage.unreadable = 1;
+        }
+        Ok((_, true)) => {
+            // Validate the full report without retaining the contents of its arrays.
+            if let Ok(file) = File::open(path) {
+                match serde_json::from_reader::<_, ReportArrays>(BufReader::new(file)) {
+                    Ok(report) if report.findings.is_some() || report.runs.is_some() => {
+                        coverage.valid = 1;
+                        return (None, coverage, true);
+                    }
+                    Err(error) if error.is_io() => {}
+                    _ => coverage.unreadable = 1,
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(report) = sarif_from_output(stdout, stderr) {
+        coverage.valid = 1;
+        coverage.unreadable = 0;
+        return (Some(report), coverage, false);
+    }
+    coverage.unavailable = usize::from(coverage.unreadable == 0);
+    (None, coverage, false)
+}
 #[tauri::command]
 pub async fn analyse_local(
     app: tauri::AppHandle,
@@ -416,19 +627,8 @@ pub async fn analyse_local(
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or("Choose the installed ctrace executable in Settings first")?;
-    if state
-        .running
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err("An analysis is already running".into());
-    }
-    let _running = Running(&state);
-    let (sender, receiver) = oneshot::channel();
-    {
-        let mut active = state.cancel.lock().map_err(|e| e.to_string())?;
-        *active = Some(sender);
-    }
+    let _running = state.begin()?;
+    let receiver = state.child_cancellation()?.ok_or("Analysis was stopped")?;
     let options = state.options.lock().map_err(|e| e.to_string())?.clone();
     let started_at = crate::settings::now_unix();
     let mut view = run_analysis(&executable, &root, &input, &options, receiver).await?;
@@ -438,7 +638,7 @@ pub async fn analyse_local(
     Ok(view)
 }
 
-async fn stop_process(child: &mut tokio::process::Child) -> Result<(), String> {
+pub(crate) async fn stop_process(child: &mut tokio::process::Child) -> Result<(), String> {
     if child.try_wait().map_err(|e| e.to_string())?.is_some() {
         return Ok(());
     }
@@ -472,16 +672,43 @@ async fn run_analysis(
     root: &Path,
     input: &Path,
     options: &AnalysisOptions,
+    receiver: oneshot::Receiver<()>,
+) -> Result<ResultView, String> {
+    let database = options
+        .compile_commands
+        .clone()
+        .or_else(|| discover_database(root, input));
+    run_analysis_with_database(
+        executable,
+        root,
+        input,
+        options,
+        database.as_deref(),
+        None,
+        receiver,
+    )
+    .await
+}
+
+async fn run_analysis_with_database(
+    executable: &Path,
+    root: &Path,
+    input: &Path,
+    options: &AnalysisOptions,
+    database: Option<&Path>,
+    artifacts: Option<&Path>,
     mut receiver: oneshot::Receiver<()>,
 ) -> Result<ResultView, String> {
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let report_path = temp.path().join("report.sarif");
-    let database = if let Some(database) = &options.compile_commands {
-        database.to_owned()
-    } else if let Some(database) = discover_database(root, input) {
-        database
-    } else {
-        generated_database(root, input, temp.path())?
+    let output_dir = artifacts.unwrap_or_else(|| temp.path());
+    let report_path = output_dir.join("report.sarif");
+    let generated;
+    let database = match database {
+        Some(database) => database,
+        None => {
+            generated = generated_database(root, input, temp.path())?;
+            &generated
+        }
     };
     let mut command = Command::new(executable);
     if let Some(config) = &options.config {
@@ -489,14 +716,14 @@ async fn run_analysis(
     } else {
         command.arg("--static");
     }
-    command.arg("--compile-commands").arg(tool_path(&database));
+    command.arg("--compile-commands").arg(tool_path(database));
     command
         .arg("--input")
         .arg(tool_path(input))
         .args(["--sarif-format", "--report-file"])
         .arg(tool_path(&report_path))
         .arg("--output-file")
-        .arg(tool_path(&temp.path().join("ctrace.out")))
+        .arg(tool_path(&output_dir.join("ctrace.out")))
         .current_dir(tool_path(
             options
                 .config
@@ -504,9 +731,16 @@ async fn run_analysis(
                 .and_then(Path::parent)
                 .unwrap_or(root),
         ))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    let stdout_path = output_dir.join("stdout.log");
+    let stderr_path = output_dir.join("stderr.log");
+    if artifacts.is_some() {
+        command.stdout(File::create(&stdout_path).map_err(|error| error.to_string())?);
+        command.stderr(File::create(&stderr_path).map_err(|error| error.to_string())?);
+    } else {
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+    }
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     #[cfg(unix)]
@@ -514,20 +748,33 @@ async fn run_analysis(
     let mut child = command
         .spawn()
         .map_err(|e| format!("Cannot start ctrace: {e}"))?;
-    let mut stdout = tokio::spawn(capture(child.stdout.take().ok_or("Missing stdout")?));
-    let mut stderr = tokio::spawn(capture(child.stderr.take().ok_or("Missing stderr")?));
+    let mut captures = if artifacts.is_none() {
+        Some((
+            tokio::spawn(capture(child.stdout.take().ok_or("Missing stdout")?)),
+            tokio::spawn(capture(child.stderr.take().ok_or("Missing stderr")?)),
+        ))
+    } else {
+        None
+    };
     let (status, cancelled) = tokio::select! {
         status = child.wait() => (status.map_err(|e| e.to_string())?, false),
         _ = &mut receiver => { stop_process(&mut child).await?; (child.wait().await.map_err(|e| e.to_string())?, true) },
-        _ = tokio::time::sleep(Duration::from_secs(900)) => { let _ = stop_process(&mut child).await; stdout.abort(); stderr.abort(); return Err("Analysis exceeded 15 minutes and was stopped".into()); }
+        _ = tokio::time::sleep(Duration::from_secs(900)) => {
+            let _ = stop_process(&mut child).await;
+            if let Some((stdout, stderr)) = captures {
+                stdout.abort();
+                stderr.abort();
+            }
+            return Err("Analysis exceeded 15 minutes and was stopped".into());
+        }
     };
-    let read_output = async {
-        (
-            (&mut stdout).await.unwrap_or_default(),
-            (&mut stderr).await.unwrap_or_default(),
-        )
-    };
-    let (stdout_text, stderr_text) =
+    let (stdout_text, stderr_text) = if let Some((mut stdout, mut stderr)) = captures.take() {
+        let read_output = async {
+            (
+                (&mut stdout).await.unwrap_or_default(),
+                (&mut stderr).await.unwrap_or_default(),
+            )
+        };
         match tokio::time::timeout(Duration::from_secs(5), read_output).await {
             Ok(output) => output,
             Err(_) => {
@@ -535,14 +782,16 @@ async fn run_analysis(
                 stderr.abort();
                 (String::new(), "Output pipe did not close".into())
             }
-        };
-    let report = std::fs::metadata(&report_path)
-        .ok()
-        .filter(|m| m.len() <= 10 * 1024 * 1024)
-        .and_then(|_| std::fs::read_to_string(report_path).ok())
-        .filter(|text| !text.trim().is_empty())
-        .or_else(|| sarif_from_output(&stdout_text, &stderr_text));
-    let warnings = execution_warnings(&stdout_text, &stderr_text, report.is_some());
+        }
+    } else {
+        (log_preview(&stdout_path), log_preview(&stderr_path))
+    };
+    let (report, coverage, oversized) =
+        read_report(&report_path, &stdout_text, &stderr_text, cancelled);
+    let mut warnings = execution_warnings(&stdout_text, &stderr_text, coverage.valid > 0);
+    if oversized {
+        warnings.push("Le rapport est trop volumineux pour l’aperçu.".into());
+    }
     Ok(ResultView {
         run_id: String::new(),
         exit_code: status.code(),
@@ -551,6 +800,9 @@ async fn run_analysis(
         report,
         cancelled,
         warnings,
+        coverage,
+        counts: None,
+        artifacts_available: false,
     })
 }
 /// Extensions ctrace reads. A workspace holds far more than sources, and
@@ -571,7 +823,7 @@ fn analysable(path: &Path) -> bool {
 ///
 /// The walk is iterative: depth is a property of the reader's project, not
 /// something to trust the call stack with.
-fn source_files(root: &Path) -> Vec<PathBuf> {
+fn source_files(root: &Path, stopped: &AtomicBool, discovered: impl Fn(usize)) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -579,6 +831,9 @@ fn source_files(root: &Path) -> Vec<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
+            if stopped.load(Ordering::Acquire) {
+                return found;
+            }
             let path = entry.path();
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -592,8 +847,9 @@ fn source_files(root: &Path) -> Vec<PathBuf> {
                 if !crate::pack::excluded(&name) {
                     folders.push(path);
                 }
-            } else if analysable(&path) {
+            } else if kind.is_file() && analysable(&path) {
                 found.push(path);
+                discovered(found.len());
             }
         }
     }
@@ -604,29 +860,89 @@ fn source_files(root: &Path) -> Vec<PathBuf> {
 /// Merges the reports of several files into the one shape the interface reads.
 /// A report that cannot be parsed is dropped rather than sinking the whole
 /// batch: one unreadable file should not hide the findings of the rest.
-fn merge_reports(reports: &[String]) -> Option<String> {
-    let mut findings = Vec::new();
-    let mut runs = Vec::new();
-    let mut parsed = false;
-    for report in reports {
+#[derive(Default)]
+struct ReportPreview {
+    findings: String,
+    runs: String,
+    parsed: bool,
+    truncated: bool,
+}
+
+impl ReportPreview {
+    fn push(&mut self, report: &str) {
+        if self.truncated {
+            return;
+        }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(report) else {
-            continue;
+            return;
         };
-        if let Some(list) = value["findings"].as_array() {
-            parsed = true;
-            findings.extend(list.iter().cloned());
+        let (target, values, overhead, sarif) = if let Some(list) = value["findings"].as_array() {
+            (&mut self.findings, list, self.runs.len(), false)
         } else if let Some(list) = value["runs"].as_array() {
-            parsed = true;
             // SARIF results keep their own shape: the interface reads them as
             // runs, and found nothing when they were filed under "findings".
-            runs.extend(
-                list.iter()
-                    .filter(|run| run["results"].as_array().is_some_and(|r| !r.is_empty()))
-                    .cloned(),
-            );
+            (&mut self.runs, list, self.findings.len(), true)
+        } else {
+            return;
+        };
+        self.parsed = true;
+        for item in values {
+            if sarif && item["results"].as_array().is_none_or(Vec::is_empty) {
+                continue;
+            }
+            let item = item.to_string();
+            if target.len() + item.len() + overhead + 32 > FOLDER_REPORT_BYTES {
+                self.truncated = true;
+                break;
+            }
+            if !target.is_empty() {
+                target.push(',');
+            }
+            target.push_str(&item);
         }
     }
-    parsed.then(|| serde_json::json!({ "findings": findings, "runs": runs }).to_string())
+
+    fn finish(self) -> Option<String> {
+        let any_preview = !self.findings.is_empty() || !self.runs.is_empty();
+        (self.parsed && (!self.truncated || any_preview)).then(|| {
+            format!(
+                r#"{{"findings":[{}],"runs":[{}]}}"#,
+                self.findings, self.runs
+            )
+        })
+    }
+}
+
+fn append_log_preview(target: &mut String, name: &str, log: &str) -> bool {
+    if log.is_empty() {
+        return false;
+    }
+    let mut truncated = false;
+    for text in ["=== ", name, " ===\n", log, "\n"] {
+        let remaining = FOLDER_LOG_BYTES.saturating_sub(target.len());
+        let end = text.floor_char_boundary(remaining.min(text.len()));
+        target.push_str(&text[..end]);
+        truncated |= end != text.len();
+    }
+    truncated
+}
+
+fn retain_warning(warnings: &mut Vec<String>, warning: String) {
+    if warnings.len() < 20 && !warnings.contains(&warning) {
+        warnings.push(warning);
+    }
+}
+
+fn artifact_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|path| path.join("local-run-artifacts"))
+        .map_err(|error| error.to_string())
+}
+
+fn record_artifact(manifest: &mut impl Write, value: serde_json::Value) -> Result<(), String> {
+    serde_json::to_writer(&mut *manifest, &value).map_err(|error| error.to_string())?;
+    writeln!(manifest).map_err(|error| error.to_string())
 }
 
 /// Analyses every source file in the open folder, one after another.
@@ -648,69 +964,161 @@ pub async fn analyse_local_folder(
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or("Choose the installed ctrace executable in Settings first")?;
-    let files = source_files(&root);
-    if files.is_empty() {
+    let _running = state.begin()?;
+    let options = state
+        .options
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone();
+    let started_at = crate::settings::now_unix();
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let artifacts = artifact_root(&app)?.join(&run_id);
+    let mut view = run_folder(&state, &executable, &root, &options, &artifacts).await?;
+    view.run_id = run_id;
+    let label = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let completed = view.counts.as_ref().map_or(0, |counts| counts.completed);
+    let history = view.as_history(started_at, label, completed);
+    crate::settings::remember_local_run(&app, &root, history);
+    Ok(view)
+}
+
+async fn run_folder(
+    state: &AnalysisState,
+    executable: &Path,
+    root: &Path,
+    options: &AnalysisOptions,
+    artifacts: &Path,
+) -> Result<ResultView, String> {
+    state.publish_folder_progress(true, FolderCounts::default());
+    let discovery = {
+        let root = root.to_owned();
+        let stopped = Arc::clone(&state.stopped);
+        let progress = Arc::clone(&state.folder_progress);
+        let explicit_database = options.compile_commands.is_some();
+        tokio::task::spawn_blocking(move || {
+            let files = source_files(&root, &stopped, |discovered| {
+                if let Ok(mut guard) = progress.lock() {
+                    if let Some(progress) = guard.as_mut() {
+                        progress.counts.discovered = discovered;
+                    }
+                }
+            });
+            let index = if !explicit_database && !files.is_empty() {
+                index_databases(&root, &stopped)
+            } else {
+                HashMap::new()
+            };
+            (files, index)
+        })
+    };
+    let (files, index) = discovery.await.map_err(|error| error.to_string())?;
+    if files.is_empty() && !state.stopped.load(Ordering::Acquire) {
         return Err("This folder holds no C or C++ source files to analyse".into());
     }
-    if state
-        .running
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err("An analysis is already running".into());
-    }
-    let _running = Running(&state);
-    state.stopped.store(false, Ordering::Release);
-    let options = state.options.lock().map_err(|e| e.to_string())?.clone();
-    let started_at = crate::settings::now_unix();
+    std::fs::create_dir_all(artifacts).map_err(|error| error.to_string())?;
+    let mut manifest = BufWriter::new(
+        File::create(artifacts.join("manifest.jsonl")).map_err(|error| error.to_string())?,
+    );
 
-    let mut reports = Vec::new();
-    let mut output = String::new();
-    let mut errors = String::new();
-    let mut warnings: Vec<String> = Vec::new();
+    let mut counts = FolderCounts {
+        discovered: files.len(),
+        ..FolderCounts::default()
+    };
+    state.publish_folder_progress(false, counts);
+    let mut coverage = Coverage::default();
+    let mut report = ReportPreview::default();
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut short_log = false;
+    let mut warnings = Vec::new();
     let mut exit_code = Some(0);
-    let mut analysed = 0usize;
 
-    for file in &files {
-        if state.stopped.load(Ordering::Acquire) {
+    for (position, file) in files.iter().enumerate() {
+        let Some(receiver) = state.child_cancellation()? else {
             break;
-        }
-        let (sender, receiver) = oneshot::channel();
-        {
-            let mut active = state.cancel.lock().map_err(|e| e.to_string())?;
-            *active = Some(sender);
-        }
-        let run = run_analysis(&executable, &root, file, &options, receiver).await;
+        };
         let name = file
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .unwrap_or(file)
             .display()
             .to_string();
-        let result = match run {
+        if file.to_string_lossy().contains(',') {
+            counts.skipped += 1;
+            state.publish_folder_progress(false, counts);
+            record_artifact(
+                &mut manifest,
+                serde_json::json!({
+                    "source": name, "status": "skipped", "reason": "A comma in the path is unsupported",
+                }),
+            )?;
+            continue;
+        }
+        let directory = format!("{:08}", position + 1);
+        let output_dir = artifacts.join(&directory);
+        std::fs::create_dir(&output_dir).map_err(|error| error.to_string())?;
+        let database = options
+            .compile_commands
+            .as_deref()
+            .or_else(|| index.get(file).map(PathBuf::as_path));
+        let result = run_analysis_with_database(
+            executable,
+            root,
+            file,
+            options,
+            database,
+            Some(&output_dir),
+            receiver,
+        )
+        .await;
+        let result = match result {
             Ok(result) => result,
             Err(reason) => {
-                warnings.push(format!("{name} : {reason}"));
+                counts.failed += 1;
+                state.publish_folder_progress(false, counts);
+                coverage.unavailable += 1;
                 exit_code = Some(1);
+                retain_warning(&mut warnings, format!("{name} : {reason}"));
+                record_artifact(
+                    &mut manifest,
+                    serde_json::json!({
+                        "source": name, "directory": directory, "status": "failed", "reason": reason,
+                    }),
+                )?;
                 continue;
             }
         };
-        analysed += 1;
-        if !result.stdout.is_empty() {
-            output.push_str(&format!("=== {name} ===\n{}\n", result.stdout));
-        }
-        if !result.stderr.is_empty() {
-            errors.push_str(&format!("=== {name} ===\n{}\n", result.stderr));
-        }
-        if let Some(report) = result.report {
-            reports.push(report);
-        }
-        for warning in result.warnings {
-            if !warnings.contains(&warning) {
-                warnings.push(warning);
-            }
-        }
-        if result.exit_code.unwrap_or(0) != 0 {
+        let status = if result.cancelled {
+            counts.skipped += 1;
+            "skipped"
+        } else if result.exit_code == Some(0) {
+            counts.completed += 1;
+            "completed"
+        } else {
+            counts.failed += 1;
             exit_code = result.exit_code;
+            "failed"
+        };
+        state.publish_folder_progress(false, counts);
+        short_log |= append_log_preview(&mut stdout, &name, &result.stdout);
+        short_log |= append_log_preview(&mut stderr, &name, &result.stderr);
+        if let Some(text) = &result.report {
+            report.push(text);
+        }
+        coverage.valid += result.coverage.valid;
+        coverage.unavailable += result.coverage.unavailable;
+        coverage.unreadable += result.coverage.unreadable;
+        record_artifact(
+            &mut manifest,
+            serde_json::json!({
+                "source": name, "directory": directory, "status": status, "exitCode": result.exit_code,
+                "coverage": result.coverage,
+            }),
+        )?;
+        for warning in result.warnings {
+            retain_warning(&mut warnings, warning);
         }
         if result.cancelled {
             break;
@@ -718,42 +1126,79 @@ pub async fn analyse_local_folder(
     }
 
     let cancelled = state.stopped.load(Ordering::Acquire);
-    if analysed < files.len() {
-        warnings.insert(
-            0,
-            format!("{analysed} fichier(s) analysé(s) sur {}.", files.len()),
-        );
+    counts.skipped = counts.discovered - counts.completed - counts.failed;
+    state.publish_folder_progress(false, counts);
+    coverage.absent += counts.skipped;
+    if short_log || report.truncated {
+        warnings.insert(0, "Aperçu limité. Les rapports et journaux complets sont conservés dans les fichiers de l’analyse.".into());
     }
-    let view = ResultView {
+    record_artifact(
+        &mut manifest,
+        serde_json::json!({
+            "counts": counts, "coverage": coverage, "cancelled": cancelled,
+        }),
+    )?;
+    manifest.flush().map_err(|error| error.to_string())?;
+    Ok(ResultView {
         run_id: String::new(),
         exit_code,
-        stdout: output,
-        stderr: errors,
-        report: merge_reports(&reports),
+        stdout,
+        stderr,
+        report: report.finish(),
         cancelled,
         warnings,
+        coverage,
+        counts: Some(counts),
+        artifacts_available: true,
+    })
+}
+
+fn local_artifact_dir(base: &Path, run_id: &str) -> Result<Option<PathBuf>, String> {
+    let id = uuid::Uuid::parse_str(run_id).map_err(|error| error.to_string())?;
+    let base = match base.canonicalize() {
+        Ok(base) => base,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
     };
-    let label = root
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let history = view.as_history(started_at, label, analysed);
-    let mut view = view;
-    view.run_id = history.id.clone();
-    crate::settings::remember_local_run(&app, &root, history);
-    Ok(view)
+    let expected = base.join(id.to_string());
+    let directory = match expected.canonicalize() {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if directory != expected || !directory.is_dir() {
+        return Err("Ce dossier de résultats n’est pas disponible.".into());
+    }
+    Ok(Some(directory))
+}
+
+pub(crate) fn remove_local_artifacts(app: &tauri::AppHandle, run_id: &str) -> Result<(), String> {
+    if let Some(directory) = local_artifact_dir(&artifact_root(app)?, run_id)? {
+        std::fs::remove_dir_all(directory).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_local_artifacts(app: tauri::AppHandle, run_id: String) -> Result<(), String> {
+    let directory = local_artifact_dir(&artifact_root(&app)?, &run_id)?
+        .ok_or("Ce dossier de résultats n’est pas disponible.")?;
+    open::that(directory).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub async fn cancel_local(state: tauri::State<'_, AnalysisState>) -> Result<(), String> {
     // Recorded before the current child is stopped: a folder analysis reads it
     // between files and would otherwise start the next one.
-    if !state.running.load(Ordering::Acquire) {
-        return Ok(());
-    }
-    state.stopped.store(true, Ordering::Release);
-    if let Some(sender) = state.cancel.lock().map_err(|e| e.to_string())?.take() {
-        let _ = sender.send(());
+    {
+        let mut active = state.cancel.lock().map_err(|error| error.to_string())?;
+        if !state.running.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        state.stopped.store(true, Ordering::Release);
+        if let Some(sender) = active.take() {
+            let _ = sender.send(());
+        }
     }
     tokio::time::timeout(Duration::from_secs(10), async {
         while state.running.load(Ordering::Acquire) {
@@ -767,6 +1212,182 @@ pub async fn cancel_local(state: tauri::State<'_, AnalysisState>) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
+    fn merge_reports(reports: &[String]) -> Option<String> {
+        let mut preview = ReportPreview::default();
+        for report in reports {
+            preview.push(report);
+        }
+        preview.finish()
+    }
+
+    #[test]
+    fn a_report_preview_marks_omitted_findings_without_leaving_invalid_json() {
+        let mut preview = ReportPreview::default();
+        let text =
+            serde_json::json!({"findings": [{"message": "a".repeat(64 * 1024)}]}).to_string();
+        for _ in 0..64 {
+            preview.push(&text);
+        }
+        assert!(preview.truncated);
+        let text = preview.finish().unwrap();
+        assert!(text.len() <= FOLDER_REPORT_BYTES);
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(!report["findings"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn oversized_reports_keep_distinct_valid_and_unreadable_coverage() {
+        let fixture = tempfile::tempdir().unwrap();
+        let report = fixture.path().join("report.sarif");
+        let mut writer = BufWriter::new(File::create(&report).unwrap());
+        writer
+            .write_all(br#"{"runs":[{"results":[{"message":""#)
+            .unwrap();
+        std::io::copy(
+            &mut std::io::repeat(b'a').take(REPORT_FILE_BYTES as u64),
+            &mut writer,
+        )
+        .unwrap();
+        writer.write_all(br#""}]}]}"#).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+
+        let (preview, coverage, oversized) = read_report(&report, "", "", false);
+        assert!(preview.is_none());
+        assert!(oversized);
+        assert_eq!((coverage.valid, coverage.unreadable), (1, 0));
+        let invalid = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&report)
+            .unwrap();
+        invalid
+            .set_len(invalid.metadata().unwrap().len() - 1)
+            .unwrap();
+        let (_, coverage, _) = read_report(&report, "", "", false);
+        assert_eq!((coverage.valid, coverage.unreadable), (0, 1));
+    }
+
+    #[test]
+    fn cancellation_stops_discovery_after_the_last_reported_source() {
+        let fixture = tempfile::tempdir().unwrap();
+        for i in 0..10 {
+            std::fs::write(fixture.path().join(format!("{i}.c")), "").unwrap();
+        }
+        let stopped = AtomicBool::new(false);
+        let files = source_files(fixture.path(), &stopped, |discovered| {
+            assert_eq!(discovered, 1);
+            stopped.store(true, Ordering::Release);
+        });
+        assert_eq!(files.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_verbose_folder_run_streams_full_artifacts_and_bounds_its_result() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("fixture.rs");
+        std::fs::write(&source, include_str!("../tests/fixtures/ctrace.rs")).unwrap();
+        let executable = fixture.path().join(if cfg!(windows) {
+            "ctrace.exe"
+        } else {
+            "ctrace"
+        });
+        let build = std::process::Command::new("rustc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let root = fixture.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        for (file, content) in [
+            ("a.cpp", "verbose"),
+            ("b.cpp", "clean"),
+            ("fail.cpp", "fail"),
+            ("skip,comma.c", "clean"),
+        ] {
+            std::fs::write(root.join(file), content).unwrap();
+        }
+        let artifacts = fixture.path().join("artifacts");
+        let state = AnalysisState::default();
+        let _running = state.begin().unwrap();
+        let view = run_folder(
+            &state,
+            &executable,
+            &root,
+            &AnalysisOptions::default(),
+            &artifacts,
+        )
+        .await
+        .unwrap();
+        assert!(view.stdout.len() <= FOLDER_LOG_BYTES);
+        assert!(view.stderr.len() <= FOLDER_LOG_BYTES);
+        assert!(view.report.is_some());
+        assert!(view.artifacts_available);
+        assert_eq!(view.exit_code, Some(1));
+        let counts = view.counts.unwrap();
+        assert_eq!(
+            (
+                counts.discovered,
+                counts.completed,
+                counts.skipped,
+                counts.failed
+            ),
+            (4, 2, 1, 1)
+        );
+        assert_eq!((view.coverage.valid, view.coverage.absent), (3, 1));
+        {
+            let snapshot = state.folder_progress.lock().unwrap().unwrap();
+            assert!(!snapshot.discovering);
+            assert_eq!(snapshot.counts.discovered, 4);
+            assert_eq!(snapshot.counts.completed, 2);
+            assert_eq!(snapshot.counts.failed, 1);
+            assert_eq!(snapshot.counts.skipped, 1);
+        }
+        drop(_running);
+        assert!(state.folder_progress.lock().unwrap().is_none());
+        assert!(artifacts.join("00000001/report.sarif").is_file());
+        for file in ["stdout.log", "stderr.log"] {
+            let full = artifacts.join("00000001").join(file);
+            assert!(full.metadata().unwrap().len() > FILE_PREVIEW_BYTES as u64);
+        }
+        let manifest = std::fs::read_to_string(artifacts.join("manifest.jsonl")).unwrap();
+        let summary: serde_json::Value =
+            serde_json::from_str(manifest.lines().last().unwrap()).unwrap();
+        assert_eq!(summary["counts"]["completed"], 2);
+        assert_eq!(summary["counts"]["failed"], 1);
+    }
+
+    #[tokio::test]
+    async fn stopping_at_discovery_returns_a_cancelled_result_without_starting_a_tool() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.c"), "int f(void) { return 0; }").unwrap();
+        let state = AnalysisState::default();
+        let _running = state.begin().unwrap();
+        state.stopped.store(true, Ordering::Release);
+        let view = run_folder(
+            &state,
+            &fixture.path().join("does-not-exist"),
+            &root,
+            &AnalysisOptions::default(),
+            &fixture.path().join("artifacts"),
+        )
+        .await
+        .unwrap();
+        assert!(view.cancelled);
+        let counts = view.counts.unwrap();
+        assert_eq!(
+            (counts.discovered, counts.completed, counts.failed),
+            (0, 0, 0)
+        );
+    }
+
     #[test]
     fn an_empty_sarif_result_is_still_a_readable_folder_report() {
         let empty = r#"{"version":"2.1.0","runs":[]}"#.to_owned();
@@ -796,6 +1417,42 @@ mod tests {
         .unwrap();
         std::fs::write(&right, serde_json::json!([{"directory": input.parent().unwrap(), "file": input, "arguments": ["clang++"]}]).to_string()).unwrap();
         assert_eq!(discover_database(dir.path(), &input).unwrap(), right);
+    }
+
+    #[test]
+    fn indexes_relative_entries_with_existing_precedence_and_no_repeat_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("a/compile_commands.json");
+        let second = dir.path().join("b/compile_commands.json");
+        let matched = dir.path().join("matched.cpp");
+        let fallback = dir.path().join("fallback.cpp");
+        for source in [&matched, &fallback] {
+            std::fs::write(source, "int f() { return 0; }").unwrap();
+        }
+        for database in [&first, &second] {
+            std::fs::create_dir(database.parent().unwrap()).unwrap();
+            std::fs::write(
+                database,
+                serde_json::json!([
+                    {"file": "missing-directory.cpp"},
+                    {"directory": dir.path(), "file": "matched.cpp"},
+                ])
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let matched = matched.canonicalize().unwrap();
+        let fallback = fallback.canonicalize().unwrap();
+        let index = index_databases(dir.path(), &AtomicBool::new(false));
+        assert_eq!(
+            index.get(&matched),
+            discover_database(dir.path(), &matched).as_ref()
+        );
+        std::fs::remove_file(&first).unwrap();
+        std::fs::remove_file(&second).unwrap();
+        assert_eq!(index.get(&matched), Some(&first));
+        assert!(!index.contains_key(&fallback));
+        assert!(index_databases(dir.path(), &AtomicBool::new(true)).is_empty());
     }
     #[test]
     fn generates_a_minimal_database_with_the_workspace_include_directory() {
@@ -932,7 +1589,7 @@ mod tests {
         std::fs::write(root.join("node_modules/x/a.c"), "int a;").unwrap();
         std::fs::write(root.join(".git/config"), "int b;").unwrap();
 
-        let found = source_files(root);
+        let found = source_files(root, &AtomicBool::new(false), |_| {});
         let names: Vec<String> = found
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())

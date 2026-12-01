@@ -6,6 +6,7 @@ use crate::workspace::{resolve, root, WorkspaceState};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use tauri_plugin_dialog::DialogExt;
 
 /// Build files worth sending with a report, by name. Shown in this order.
 const BUILD_FILES: [&str; 7] = [
@@ -118,6 +119,40 @@ pub fn support_candidates(
     Ok(build_files(&root(&state, &workspace_id)?))
 }
 
+#[tauri::command]
+pub fn support_os() -> String {
+    os_description()
+}
+
+#[tauri::command]
+pub async fn support_choose_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, WorkspaceState>,
+    workspace_id: String,
+) -> Result<Option<String>, String> {
+    let folder = root(&state, &workspace_id)?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let Some(file) = app
+        .dialog()
+        .file()
+        .set_directory(&folder)
+        .set_title("Joindre un fichier du projet")
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = file
+        .into_path()
+        .map_err(|e| e.to_string())?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let relative = path
+        .strip_prefix(folder)
+        .map_err(|_| "Choisissez un fichier dans le dossier du projet.")?;
+    Ok(Some(relative.to_string_lossy().replace('\\', "/")))
+}
+
 /// Reads a file the user chose to attach. Text only, and small: a report is
 /// for reading, not for archiving a repository.
 #[tauri::command]
@@ -206,8 +241,7 @@ pub fn support_mark_reported(
     workspace_id: String,
     run_id: String,
 ) -> Result<(), String> {
-    crate::settings::remember_reported(&app, &root(&state, &workspace_id)?, &run_id);
-    Ok(())
+    crate::settings::remember_reported(&app, &root(&state, &workspace_id)?, &run_id)
 }
 
 #[cfg(test)]

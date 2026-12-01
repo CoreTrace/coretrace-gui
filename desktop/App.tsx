@@ -17,10 +17,12 @@ import {
   X,
 } from "lucide-react";
 import { desktop, errorMessage, native, type AnalyserStatus } from "./bridge";
+import { invalidateCoverage } from "./components/ToolCoverage";
+import { DesktopUpdate } from "./components/DesktopUpdate";
 import { Dialog, useConfirm } from "./components/Dialog";
 import { isLocalSource } from "./launch";
 import { AnalysisLaunch, type LaunchTarget } from "./features/AnalysisLaunch";
-import { describe, running, useCloudRun } from "./useCloudRun";
+import { describe, quoteDetails, running, useCloudRun } from "./useCloudRun";
 import { Login } from "./components/Login";
 import { Dashboard } from "./features/Dashboard";
 import { Repositories } from "./features/Repositories";
@@ -31,11 +33,13 @@ import { useCloud } from "./useCloud";
 import { typicalSeconds, workspaceRelativePath } from "./model";
 import type {
   Job,
+  LocalFolderProgress,
   LocalResult,
   LocalRun,
+  Document,
+  FindingSource,
   Page,
   Repository,
-  ToolStatus,
   Workspace,
 } from "./types";
 const WorkspaceEditor = lazy(() =>
@@ -57,17 +61,67 @@ const navigation = [
   { id: "repositories", icon: FolderGit2 },
   { id: "workspace", icon: Code2 },
 ] as const;
+type TabContext = { paths: string[]; active: string };
+type EditorSession = {
+  active: string;
+  tabs: Record<string, TabContext>;
+};
+
+const editorSessionKey = "coretrace.editor-session";
+
+function restoreEditorSession(): EditorSession {
+  try {
+    const saved = localStorage.getItem(editorSessionKey);
+    if (saved) {
+      const session = JSON.parse(saved) as Partial<EditorSession> | null;
+      if (
+        typeof session?.active === "string" &&
+        session.tabs &&
+        typeof session.tabs === "object"
+      ) {
+        return { active: session.active, tabs: session.tabs };
+      }
+    }
+  } catch {
+    // The disk session can still restore the folders.
+  }
+  return { active: "", tabs: {} };
+}
+
 export default function App() {
   const cloud = useCloud();
   const [page, setPage] = useState<Page>("home");
   const [collapsed, setCollapsed] = useState(false);
   // Several folders can be open at once; `workspace` is the one being edited.
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  // Which files were open in each folder. A ref, not state: remembering must
-  // not re-render the editor that is reporting it.
-  const openTabs = useRef<Record<string, { paths: string[]; active: string }>>(
-    {},
+  const openTabs = useRef<Record<string, TabContext>>({});
+  const editorSession = useRef<EditorSession>({ active: "", tabs: {} });
+  const rememberContext = () => {
+    try {
+      localStorage.setItem(
+        editorSessionKey,
+        JSON.stringify(editorSession.current),
+      );
+    } catch {
+      // Storage availability does not affect the current editor.
+    }
+  };
+  const editorHandles = useRef(new Map<string, EditorHandle>());
+  const pendingOpen = useRef(
+    new Map<
+      string,
+      {
+        path: string;
+        line?: number;
+        verified?: Document;
+        resolve: () => void;
+        reject: (error: unknown) => void;
+      }
+    >(),
   );
+  const [visited, setVisited] = useState<Set<string>>(new Set());
+  const [dirtyRoots, setDirtyRoots] = useState<Set<string>>(new Set());
+  const anyDirty = dirtyRoots.size > 0;
   // The folder in front right now. A closure captures the folder as it was when
   // it started, and an analysis outlives that.
   const activeWorkspace = useRef<string | undefined>(undefined);
@@ -79,20 +133,45 @@ export default function App() {
       .restoreSession()
       .then((session) => {
         if (session.analyser) setAnalyser(session.analyser);
+        const context = restoreEditorSession();
+        editorSession.current = context;
+        for (const folder of session.workspaces) {
+          const tabs = context.tabs?.[folder.path];
+          if (
+            Array.isArray(tabs?.paths) &&
+            tabs.paths.every((path) => typeof path === "string") &&
+            typeof tabs.active === "string"
+          ) {
+            openTabs.current[folder.id] = tabs;
+          }
+        }
         if (session.workspaces.length) {
           setWorkspaces(session.workspaces);
-          const first = session.workspaces[0];
+          const first =
+            session.workspaces.find(
+              (folder) => folder.path === context.active,
+            ) ?? session.workspaces[0];
           setWorkspace(first);
           activeWorkspace.current = first.id;
         }
       })
-      .catch(() => {
-        // A session that cannot be restored is a first run, not a failure.
-      })
+      .catch((e) => setMessage(errorMessage(e)))
       .finally(() => setRestoring(false));
   }, []);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const dirty = !!workspace && dirtyRoots.has(workspace.id);
+  useEffect(() => {
+    if (page !== "workspace" || !workspace) return;
+    setVisited((old) =>
+      old.has(workspace.id) ? old : new Set([...old, workspace.id]),
+    );
+  }, [page, workspace]);
+  useEffect(() => {
+    if (!anyDirty) return;
+    const prevent = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", prevent);
+    return () => window.removeEventListener("beforeunload", prevent);
+  }, [anyDirty]);
   const [busy, setBusy] = useState("");
   // Nothing can spin when the system disallows animation, so the banner counts
   // real seconds instead: a number that changes is proof the work is alive.
@@ -101,19 +180,45 @@ export default function App() {
   // A message is information; it leaves on its own unless the reader is
   // reading it. Decisions and offers are separate notices and stay.
   const [holdMessage, setHoldMessage] = useState(false);
+  const [messageFocused, setMessageFocused] = useState(false);
   useEffect(() => {
-    if (!message || holdMessage) return;
+    if (!message || holdMessage || messageFocused) return;
     const timer = setTimeout(() => setMessage(""), 8000);
     return () => clearTimeout(timer);
-  }, [message, holdMessage]);
+  }, [message, holdMessage, messageFocused]);
+  useEffect(() => {
+    if (!message) {
+      setHoldMessage(false);
+      setMessageFocused(false);
+    }
+  }, [message]);
   const [login, setLogin] = useState(false);
+  const [cloneError, setCloneError] = useState("");
+  const openCloneDialog = (name = "") => {
+    setCloneError("");
+    setClone(name);
+  };
   const [clone, setClone] = useState<string | null>(null);
-  const [selectedJob, setSelectedJob] = useState<Job | null>(null);
-  const [draftRepo, setDraftRepo] = useState<Repository | null>(null);
+  const cloudScope = cloud.scope;
+  const activeCloudScope = useRef(cloudScope);
+  activeCloudScope.current = cloudScope;
+  const [selection, setSelection] = useState<{
+    scope: string;
+    job: Job;
+  } | null>(null);
+  const selectedJob = selection?.scope === cloudScope ? selection.job : null;
+  const setSelectedJob = (job: Job | null) =>
+    setSelection(job ? { scope: cloudScope, job } : null);
+  const [repoDraft, setRepoDraft] = useState<{
+    scope: string;
+    repo: Repository;
+  } | null>(null);
+  const draftRepo = repoDraft?.scope === cloudScope ? repoDraft.repo : null;
+  const setDraftRepo = (repo: Repository | null) =>
+    setRepoDraft(repo ? { scope: cloudScope, repo } : null);
   const [analyser, setAnalyser] = useState("");
   const [restoring, setRestoring] = useState(native);
   const [analyserInfo, setAnalyserInfo] = useState<AnalyserStatus | null>(null);
-  const [localTools, setLocalTools] = useState<ToolStatus[]>([]);
   const [analyserError, setAnalyserError] = useState("");
   const [launch, setLaunch] = useState<LaunchTarget | null>(null);
   const [installing, setInstalling] = useState(false);
@@ -126,10 +231,10 @@ export default function App() {
   } | null>(null);
   const [cloudTarget, setCloudTarget] = useState<{
     workspace: Workspace;
-    org: string;
+    scope: string;
   } | null>(null);
   const visibleCloudTarget =
-    cloudTarget?.org === cloud.org ? cloudTarget.workspace : undefined;
+    cloudTarget?.scope === cloudScope ? cloudTarget.workspace : undefined;
   const [cloudStartFailed, setCloudStartFailed] = useState(false);
   const refreshAnalyser = async () => {
     try {
@@ -146,23 +251,10 @@ export default function App() {
     const timer = setInterval(() => void refreshAnalyser(), 300);
     return () => clearInterval(timer);
   }, [analyser, restoring, installing]);
-  useEffect(() => {
-    if (!native || !launch) return;
-    let current = true;
-    void desktop
-      .probeTools()
-      .then((tools) => {
-        if (current) setLocalTools(tools);
-      })
-      .catch(() => {
-        if (current) setLocalTools([]);
-      });
-    return () => {
-      current = false;
-    };
-  }, [launch]);
   const [local, setLocal] = useState<LocalResult | null>(null);
   const [localRunning, setLocalRunning] = useState(false);
+  const [localProgress, setLocalProgress] =
+    useState<LocalFolderProgress | null>(null);
   // What ran on this machine in the open folder, newest first. Reloaded when
   // the folder changes and when a run finishes, which are the times it moves.
   const [history, setHistory] = useState<{
@@ -207,24 +299,99 @@ export default function App() {
     );
     return () => clearInterval(tick);
   }, [busy, localRunning]);
+  const folderRunning = localRunning && !localActivity?.path;
+  useEffect(() => {
+    if (!native || !folderRunning) {
+      setLocalProgress(null);
+      return;
+    }
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const progress = await desktop.localAnalysisProgress();
+        if (active) setLocalProgress(progress);
+      } catch {
+        // The local analysis can continue without an intermediate count.
+      }
+      if (active) timer = setTimeout(() => void poll(), 1000);
+    };
+    void poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [folderRunning]);
   // A cloud run started from the editor is still the reader's run when they
   // move to another tab, so it is owned here and reports itself in notices.
+  const uploadedJobs = useRef(new Map<string, Workspace>());
   const [finishedJob, setFinishedJob] = useState("");
   const cloudRun = useCloudRun({
     notify: setMessage,
     onFinished: (job) => {
+      if (cloudTarget)
+        uploadedJobs.current.set(
+          `${cloudTarget.scope}/${job}`,
+          cloudTarget.workspace,
+        );
       setFinishedJob(job);
-      void cloud.refresh();
+      void cloud.refresh(["jobs", "limits"]);
     },
   });
-  const editor = useRef<EditorHandle>(null);
+  const cloudPhase = cloudRun.phase.phase;
   const confirm = useConfirm();
-  const orgRef = useRef(cloud.org);
-  orgRef.current = cloud.org;
+  const quote = cloudRun.phase.phase === "quoted" ? cloudRun.phase : undefined;
   useEffect(() => {
     setSelectedJob(null);
     setDraftRepo(null);
-  }, [cloud.org]);
+  }, [cloudScope]);
+  const [endingSession, setEndingSession] = useState(false);
+  const exitPending = useRef(false);
+  const prepareExit = async (restart: boolean, finish: () => Promise<void>) => {
+    if (exitPending.current) return;
+    exitPending.current = true;
+    try {
+      const decision = await confirm(
+        restart ? "Redémarrer CoreTrace ?" : "Fermer CoreTrace ?",
+        [
+          installing && "Le téléchargement de l’analyseur est en cours.",
+          localRunning && "Une analyse locale est en cours.",
+          anyDirty && "Des modifications ne sont pas enregistrées.",
+          restart && "La mise à jour sera installée.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        anyDirty
+          ? restart
+            ? "Enregistrer et redémarrer"
+            : "Enregistrer et quitter"
+          : restart
+            ? "Redémarrer"
+            : "Quitter",
+        anyDirty
+          ? restart
+            ? "Abandonner et redémarrer"
+            : "Quitter"
+          : undefined,
+      );
+      if (!decision) return;
+      setEndingSession(true);
+      if (anyDirty && decision === true) {
+        for (const handle of editorHandles.current.values())
+          await handle.saveDrafts();
+      }
+      if (installing) await desktop.cancelAnalyserInstall();
+      if (localRunning) await desktop.cancelLocal();
+      await finish();
+    } catch (e) {
+      setMessage(errorMessage(e));
+    } finally {
+      setEndingSession(false);
+      exitPending.current = false;
+    }
+  };
+  const exitRef = useRef(prepareExit);
+  exitRef.current = prepareExit;
   // Native close requests also respect unsaved buffers; beforeunload alone is not sufficient in a WebView.
   useEffect(() => {
     if (!native) return;
@@ -234,23 +401,16 @@ export default function App() {
       .then(async ({ getCurrentWindow }) => {
         const window = getCurrentWindow();
         const off = await window.onCloseRequested(async (event) => {
-          if (!dirty && !localRunning && !installing && !preparing) return;
-          event.preventDefault();
           if (
-            await confirm(
-              "Fermer CoreTrace ?",
-              `${installing ? "Le téléchargement de l’analyseur est en cours. " : ""}${dirty ? "Des modifications ne sont pas enregistrées. " : ""}${localRunning ? "Une analyse locale est en cours. " : ""}Voulez-vous quitter ?`,
-              "Quitter",
-            )
-          ) {
-            try {
-              if (installing) await desktop.cancelAnalyserInstall();
-              if (localRunning) await desktop.cancelLocal();
-              await window.destroy();
-            } catch (e) {
-              setMessage(errorMessage(e));
-            }
-          }
+            !anyDirty &&
+            !localRunning &&
+            !installing &&
+            !preparing &&
+            !exitPending.current
+          )
+            return;
+          event.preventDefault();
+          await exitRef.current(false, () => window.destroy());
         });
         if (disposed) off();
         else unlisten = off;
@@ -260,7 +420,7 @@ export default function App() {
       disposed = true;
       unlisten?.();
     };
-  }, [dirty, localRunning, installing, preparing, confirm]);
+  }, [anyDirty, localRunning, installing, preparing, confirm]);
   const canSwitch = async () => {
     if (busy || localRunning || installing || preparing || restoring) {
       setMessage(
@@ -268,14 +428,12 @@ export default function App() {
       );
       return false;
     }
-    return (
-      !dirty ||
-      (await confirm(
-        "Changer de dossier ?",
-        "Les modifications non enregistrées des fichiers ouverts seront abandonnées.",
-        "Changer de dossier",
-      ))
-    );
+    return true;
+  };
+  const rememberActive = (next: Workspace | null) => {
+    activeWorkspace.current = next?.id;
+    editorSession.current.active = next?.path ?? "";
+    rememberContext();
   };
   const activate = (next: Workspace | null) => {
     if (!next) return;
@@ -283,32 +441,49 @@ export default function App() {
       open.some((w) => w.id === next.id) ? open : [...open, next],
     );
     setWorkspace(next);
-    activeWorkspace.current = next.id;
-    setDirty(false);
+    rememberActive(next);
     setLocal(null);
     setPage("workspace");
   };
-  /** Switches to a folder already open, guarding unsaved work as a change does. */
+  /** Switches to a folder already open while its editor retains the draft. */
   const switchTo = async (id: string) => {
     const next = workspaces.find((w) => w.id === id);
-    if (!next || next.id === workspace?.id) return;
-    if (!(await canSwitch())) return;
+    if (!next || next.id === workspace?.id) return false;
+    if (!(await canSwitch())) return false;
     setWorkspace(next);
-    activeWorkspace.current = next.id;
-    setDirty(false);
+    rememberActive(next);
     setLocal(null);
+    return true;
   };
   const closeFolder = async (id: string) => {
     if (id === workspace?.id && !(await canSwitch())) return;
     try {
+      const handle = editorHandles.current.get(id);
+      if (handle?.hasDrafts()) {
+        const decision = await confirm(
+          "Fermer le dossier ?",
+          "Ce dossier contient des modifications non enregistrées.",
+          "Tout enregistrer",
+          "Abandonner",
+        );
+        if (!decision) return;
+        if (decision === true) {
+          await handle.saveDrafts();
+          if (handle.hasDrafts()) return;
+        }
+      }
       const open = await desktop.closeWorkspace(id);
+      const closing = workspaces.find((folder) => folder.id === id);
       delete openTabs.current[id];
+      if (closing) delete editorSession.current.tabs[closing.path];
+      setDirtyRoots((old) => new Set([...old].filter((root) => root !== id)));
+      setVisited((old) => new Set([...old].filter((root) => root !== id)));
+      rememberContext();
       setWorkspaces(open);
       if (id === workspace?.id) {
         const next = open[open.length - 1] ?? null;
         setWorkspace(next);
-        activeWorkspace.current = next?.id;
-        setDirty(false);
+        rememberActive(next);
         setLocal(null);
         if (open.length === 0) setPage("home");
       }
@@ -329,15 +504,17 @@ export default function App() {
       setBusy("");
     }
   };
-  const cloneRepo = async () => {
-    if (clone === null || !(await canSwitch())) return;
-    setBusy("Clonage du dépôt GitHub…");
+  const cloneRepo = async (name: string, existingOnly = false) => {
+    if (!(await canSwitch())) return;
+    setCloneError("");
+    setBusy(existingOnly ? "Ouverture du dépôt…" : "Clonage du dépôt GitHub…");
     try {
-      const next = await desktop.cloneRepository(clone);
+      const next = await desktop.cloneRepository(name, existingOnly);
       activate(next);
       if (next) setClone(null);
     } catch (e) {
-      setMessage(errorMessage(e));
+      if (existingOnly) setMessage(errorMessage(e));
+      else setCloneError(errorMessage(e));
     } finally {
       setBusy("");
     }
@@ -356,7 +533,6 @@ export default function App() {
     const target = workspace ?? (await openFolder());
     if (!target) return;
     setLaunchError("");
-    setLocalTools([]);
     const activeFile = file ?? openTabs.current[target.id]?.active;
     setLaunch({
       workspace: target,
@@ -364,11 +540,15 @@ export default function App() {
     });
     void refreshAnalyser();
   };
+  const changeAnalyser = (path: string) => {
+    setAnalyser(path);
+    invalidateCoverage();
+  };
   const managedInstall = async (version: string) => {
     setInstalling(true);
     try {
       const path = await desktop.installAnalyser(version);
-      setAnalyser(path);
+      changeAnalyser(path);
       return path;
     } finally {
       setInstalling(false);
@@ -386,17 +566,18 @@ export default function App() {
         const installed = await managedInstall(analyserInfo.available.version);
         if (!installed) return;
       }
-      await editor.current?.saveDrafts(path);
+      await editorHandles.current.get(target.id)?.saveDrafts(path);
       setSelectedJob(null);
       setDraftRepo(null);
       setLaunch(null);
       setPage("analyses");
       if (mode === "cloud") {
-        setCloudTarget({ workspace: target, org });
+        setCloudTarget({ workspace: target, scope: cloudScope });
         setCloudStartFailed(false);
         if (!(await cloudRun.start(target.id, org))) setCloudStartFailed(true);
         return;
       }
+      historyRequest.current++;
       setLocalRunning(true);
       setLocalActivity({ workspace: target, path });
       setLocal(null);
@@ -417,34 +598,193 @@ export default function App() {
       setPreparing(false);
     }
   };
+  const historyRequest = useRef(0);
+  const showLocalRun = async (run: LocalRun) => {
+    if (!workspace) return;
+    const target = workspace;
+    const request = ++historyRequest.current;
+    const current = () =>
+      activeWorkspace.current === target.id &&
+      historyRequest.current === request;
+    setLocalActivity({ workspace: target, path: run.label });
+    const result = {
+      runId: run.id,
+      exitCode: run.exitCode,
+      stdout: "",
+      stderr: "",
+      report: null,
+      cancelled: run.cancelled,
+      warnings: run.warnings,
+      coverage: run.coverage,
+      historical: run,
+      artifactsAvailable: run.artifactsAvailable,
+    };
+    setLocal(result);
+    if (!run.reportAvailable) return;
+    try {
+      const report = await desktop.localHistoryReport(target.id, run.id);
+      if (current())
+        setLocal(
+          report === null
+            ? {
+                ...result,
+                historyReportError:
+                  "L’aperçu n’est plus conservé dans l’historique.",
+              }
+            : { ...result, report },
+        );
+    } catch (e) {
+      if (current())
+        setLocal({ ...result, historyReportError: errorMessage(e) });
+    }
+  };
   const chooseLocalAnalyser = async () => {
     try {
       const path = await desktop.chooseAnalyser();
-      if (path) setAnalyser(path);
+      if (path) changeAnalyser(path);
       await refreshAnalyser();
     } catch (e) {
       setLaunchError(errorMessage(e));
     }
   };
-  const openFinding = (path: string, line: number) => {
-    if (!workspace || !editor.current) {
-      setMessage(
-        "Ouvrez le dossier correspondant dans l’IDE pour accéder à ce fichier.",
-      );
-      return;
-    }
-    setPage("workspace");
+  const openEditorPath = (
+    id: string,
+    path: string,
+    line?: number,
+    verified?: Document,
+  ) => {
+    const handle = editorHandles.current.get(id);
+    if (handle)
+      return verified
+        ? handle.open(path, line, verified)
+        : handle.open(path, line);
+    return new Promise<void>((resolve, reject) => {
+      pendingOpen.current
+        .get(id)
+        ?.reject(new Error("Une autre ouverture de fichier a été demandée."));
+      pendingOpen.current.set(id, { path, line, verified, resolve, reject });
+      setVisited((old) => (old.has(id) ? old : new Set([...old, id])));
+    });
+  };
+  const reportScroll = useRef(0);
+  const mainContent = useRef<HTMLElement>(null);
+  const [findingReturn, setFindingReturn] = useState(false);
+  const [restoreFindingFocus, setRestoreFindingFocus] = useState(0);
+  const findRequest = useRef(0);
+  const openFinding = async (
+    path: string,
+    line: number,
+    source: FindingSource,
+  ) => {
+    const request = ++findRequest.current;
+    const from = activeWorkspace.current;
     try {
-      const relative = workspaceRelativePath(path, workspace.path);
-      void editor.current
-        .open(relative, line)
-        .catch((e) => setMessage(errorMessage(e)));
+      if (source.kind === "unknown") {
+        if (!workspace)
+          throw new Error(
+            "Ouvrez un dossier pour comparer ce résultat avec les fichiers locaux.",
+          );
+        if (
+          !(await confirm(
+            "Comparer avec le dossier ouvert ?",
+            `Cette analyse ne permet pas de vérifier le dossier ou la révision du fichier. Ouvrir la copie dans ${workspace.name} ?`,
+            "Ouvrir la copie locale",
+          ))
+        )
+          return;
+        source = { kind: "workspace", workspace };
+      } else if (source.kind === "workspace" && source.historical) {
+        if (
+          !(await confirm(
+            "Ouvrir la copie locale ?",
+            `Le rapport provient de ${source.workspace.name}. L’historique ne conserve pas l’état du fichier au moment de l’analyse.`,
+            "Ouvrir la copie locale",
+          ))
+        )
+          return;
+      }
+      const resolvedSource = source;
+      const candidates =
+        resolvedSource.kind === "workspace"
+          ? workspaces.filter(
+              (item) => item.path === resolvedSource.workspace.path,
+            )
+          : [
+              ...workspaces.filter((item) => item.id === from),
+              ...workspaces.filter((item) => item.id !== from),
+            ];
+      let destination:
+        | { workspace: Workspace; relative: string; verified?: Document }
+        | undefined;
+      let error: unknown;
+      for (const candidate of candidates) {
+        try {
+          const relative = workspaceRelativePath(path, candidate.path);
+          let verified: Document | undefined;
+          if (resolvedSource.kind === "revision") {
+            verified = await desktop.verifyFindingSource(
+              candidate.id,
+              relative,
+              resolvedSource.repository,
+              resolvedSource.host,
+              resolvedSource.commit,
+            );
+          } else {
+            await desktop.read(candidate.id, relative);
+          }
+          destination = { workspace: candidate, relative, verified };
+          break;
+        } catch (e) {
+          error = e;
+        }
+      }
+      if (!destination) {
+        if (error && candidates.length === 1) throw error;
+        throw new Error(
+          resolvedSource.kind === "revision"
+            ? `Ouvrez ${resolvedSource.repository} au commit ${resolvedSource.commit} pour afficher ce résultat.`
+            : `Ouvrez le dossier ${resolvedSource.workspace.path} pour afficher ce résultat.`,
+        );
+      }
+      if (request !== findRequest.current || activeWorkspace.current !== from)
+        return;
+      const { workspace: target, relative, verified } = destination;
+      if (from && from !== target.id && !(await canSwitch())) return;
+      if (request !== findRequest.current || activeWorkspace.current !== from)
+        return;
+      if (
+        resolvedSource.kind === "revision" &&
+        editorHandles.current.get(target.id)?.hasDrafts(relative)
+      ) {
+        throw new Error(
+          "Enregistrez ou fermez vos brouillons avant d’ouvrir le fichier à la révision analysée.",
+        );
+      }
+      reportScroll.current = mainContent.current?.scrollTop ?? 0;
+      await openEditorPath(target.id, relative, line, verified);
+      if (request !== findRequest.current || activeWorkspace.current !== from)
+        return;
+      setWorkspace(target);
+      activeWorkspace.current = target.id;
+      setFindingReturn(true);
+      setPage("workspace");
     } catch (e) {
-      setMessage(errorMessage(e));
+      if (request === findRequest.current) {
+        setMessage(errorMessage(e));
+      }
     }
   };
+  const returnToReport = () => {
+    setFindingReturn(false);
+    setRestoreFindingFocus((value) => value + 1);
+    setPage("analyses");
+    requestAnimationFrame(() => {
+      if (mainContent.current)
+        mainContent.current.scrollTop = reportScroll.current;
+    });
+  };
   const selectJob = (job: Job | null) => {
-    if (orgRef.current !== cloud.org) return;
+    if (activeCloudScope.current !== cloudScope) return;
     setSelectedJob(job);
     setPage("analyses");
   };
@@ -527,6 +867,7 @@ export default function App() {
               nothing the reader could act on. */}
           <button
             className="profile"
+            aria-label={cloud.me ? "Compte CoreTrace" : "Se connecter"}
             onClick={() => (cloud.me ? setPage("settings") : setLogin(true))}
           >
             <span className="avatar">
@@ -578,15 +919,13 @@ export default function App() {
                 >
                   <FolderPlus size={15} />
                 </button>
-                {workspaces.length > 1 && (
-                  <button
-                    className="text-button"
-                    title={`Fermer ${workspace.name}`}
-                    onClick={() => void closeFolder(workspace.id)}
-                  >
-                    <X size={15} />
-                  </button>
-                )}
+                <button
+                  className="text-button"
+                  title={`Fermer ${workspace.name}`}
+                  onClick={() => void closeFolder(workspace.id)}
+                >
+                  <X size={15} />
+                </button>
               </>
             )}
           </div>
@@ -636,6 +975,19 @@ export default function App() {
             </button>
           </div>
         </header>
+        <DesktopUpdate
+          blocked={
+            localRunning ||
+            preparing ||
+            installing ||
+            !!busy ||
+            restoring ||
+            endingSession
+          }
+          restart={(version) =>
+            prepareExit(true, () => desktop.installUpdate(version))
+          }
+        />
         {!native && (
           <div className="preview-notice">
             Aperçu navigateur · Ouvrez l’application desktop pour accéder aux
@@ -645,10 +997,11 @@ export default function App() {
         {cloud.error && (
           <div className="global-error" role="alert">
             {cloud.error}
-            <button onClick={() => void cloud.refresh()}>Réessayer</button>
+            <button onClick={() => void cloud.retry()}>Réessayer</button>
           </div>
         )}
         <main
+          ref={mainContent}
           className={
             page === "workspace"
               ? "main-content workspace-content"
@@ -657,11 +1010,17 @@ export default function App() {
         >
           {page === "home" && (
             <Dashboard
+              localHistory={localHistory}
+              openLocalRun={(run) => {
+                setSelectedJob(null);
+                setPage("analyses");
+                void showLocalRun(run);
+              }}
               cloud={cloud}
               workspace={workspace}
               navigate={setPage}
               openFolder={() => void openFolder()}
-              clone={() => setClone("")}
+              clone={() => openCloneDialog()}
               analyse={() => void newAnalysis()}
               login={() => setLogin(true)}
               selectJob={selectJob}
@@ -670,29 +1029,39 @@ export default function App() {
           {page === "repositories" && (
             <Repositories
               cloud={cloud}
-              clone={(name) => setClone(name ?? "")}
+              clone={openCloneDialog}
+              openCopy={(name) => void cloneRepo(name, true)}
               analyse={analyseRepo}
               notify={setMessage}
             />
           )}
           <div hidden={page !== "analyses"}>
             <Analyses
-              key={cloud.org}
+              key={cloudScope}
               cloud={cloud}
               selected={selectedJob}
               select={selectJob}
               initialRepository={draftRepo}
               initialRef=""
               clearDraft={() => {
-                if (orgRef.current === cloud.org) setDraftRepo(null);
+                if (activeCloudScope.current === cloudScope) setDraftRepo(null);
               }}
               notify={setMessage}
-              openFinding={openFinding}
+              visible={page === "analyses"}
+              restoreFocus={restoreFindingFocus}
+              openFinding={(path, line, source) =>
+                void openFinding(path, line, source)
+              }
+              uploadedSource={
+                selectedJob
+                  ? uploadedJobs.current.get(`${cloudScope}/${selectedJob.id}`)
+                  : undefined
+              }
               local={local}
               localRunning={localRunning}
               launchBusy={analysisBusy}
               activity={
-                localActivity?.workspace.id === workspace?.id
+                local || localActivity?.workspace.id === workspace?.id
                   ? localActivity
                   : null
               }
@@ -710,26 +1079,13 @@ export default function App() {
               workspaceName={workspace?.name}
               cloudRun={cloudRun}
               localHistory={localHistory}
-              workspaceId={workspace?.id}
+              workspaceId={local ? localActivity?.workspace.id : workspace?.id}
               reportedRuns={reportedRuns}
               markReported={(id) =>
                 setReportedNow((old) => new Set([...old, id]))
               }
               login={() => setLogin(true)}
-              showLocalRun={(run) => {
-                if (!workspace) return;
-                setLocalActivity({ workspace, path: run.label });
-                // The output was not kept; the report and its verdict were.
-                setLocal({
-                  runId: run.id,
-                  exitCode: run.exitCode,
-                  stdout: "",
-                  stderr: "",
-                  report: run.report,
-                  cancelled: run.cancelled,
-                  warnings: run.warnings,
-                });
-              }}
+              showLocalRun={(run) => void showLocalRun(run)}
               openWorkspace={() =>
                 workspace ? setPage("workspace") : void openFolder()
               }
@@ -737,9 +1093,10 @@ export default function App() {
           </div>
           {page === "settings" && (
             <Settings
+              key={cloud.scope}
               cloud={cloud}
               analyser={analyser}
-              setAnalyser={setAnalyser}
+              setAnalyser={changeAnalyser}
               analyserInfo={analyserInfo}
               installing={installing || localRunning || preparing}
               installAnalyser={managedInstall}
@@ -748,37 +1105,83 @@ export default function App() {
             />
           )}
           <div className="workspace-host" hidden={page !== "workspace"}>
-            {workspace ? (
-              <Suspense
-                fallback={<div className="empty">Chargement de l’éditeur…</div>}
-              >
-                <WorkspaceEditor
-                  key={workspace.id}
-                  ref={editor}
-                  workspace={workspace}
-                  workspaces={workspaces}
-                  openIn={(id, path) => {
-                    // Opening a file from another folder brings that folder to
-                    // the front with the file already open, which is what
-                    // clicking it means.
-                    const remembered = openTabs.current[id];
-                    const paths = remembered?.paths.includes(path)
-                      ? remembered.paths
-                      : [...(remembered?.paths ?? []), path];
-                    openTabs.current[id] = { paths, active: path };
-                    void switchTo(id);
-                  }}
-                  restore={openTabs.current[workspace.id]}
-                  tabsChanged={(paths, active) => {
-                    openTabs.current[workspace.id] = { paths, active };
-                  }}
-                  dirtyChanged={setDirty}
-                  run={(path) => void newAnalysis(path)}
-                  busy={analysisBusy}
-                  notify={setMessage}
-                />
-              </Suspense>
-            ) : (
+            {findingReturn && (
+              <button className="text-button" onClick={returnToReport}>
+                Revenir aux résultats
+              </button>
+            )}
+            {workspaces
+              .filter(
+                (folder) =>
+                  visited.has(folder.id) ||
+                  (page === "workspace" && workspace?.id === folder.id),
+              )
+              .map((folder) => (
+                <div
+                  key={folder.id}
+                  className="workspace-host"
+                  hidden={folder.id !== workspace?.id}
+                >
+                  <Suspense
+                    fallback={
+                      <div className="empty">Chargement de l’éditeur…</div>
+                    }
+                  >
+                    <WorkspaceEditor
+                      ref={(handle) => {
+                        if (!handle) {
+                          editorHandles.current.delete(folder.id);
+                          return;
+                        }
+                        editorHandles.current.set(folder.id, handle);
+                      }}
+                      onReady={() => {
+                        const pending = pendingOpen.current.get(folder.id);
+                        if (!pending) return;
+                        pendingOpen.current.delete(folder.id);
+                        void openEditorPath(
+                          folder.id,
+                          pending.path,
+                          pending.line,
+                          pending.verified,
+                        ).then(pending.resolve, pending.reject);
+                      }}
+                      workspace={folder}
+                      workspaces={workspaces}
+                      visible={
+                        page === "workspace" && folder.id === workspace?.id
+                      }
+                      openIn={async (id, path) => {
+                        if (await switchTo(id)) {
+                          void openEditorPath(id, path).catch((e) =>
+                            setMessage(errorMessage(e)),
+                          );
+                        }
+                      }}
+                      restore={openTabs.current[folder.id]}
+                      tabsChanged={(paths, active) => {
+                        const tabs = { paths, active };
+                        openTabs.current[folder.id] = tabs;
+                        editorSession.current.tabs[folder.path] = tabs;
+                        rememberContext();
+                      }}
+                      dirtyChanged={(value) => {
+                        setDirtyRoots((old) => {
+                          if (old.has(folder.id) === value) return old;
+                          const next = new Set(old);
+                          if (value) next.add(folder.id);
+                          else next.delete(folder.id);
+                          return next;
+                        });
+                      }}
+                      run={(path) => void newAnalysis(path)}
+                      busy={analysisBusy}
+                      notify={setMessage}
+                    />
+                  </Suspense>
+                </div>
+              ))}
+            {!workspace && (
               <div className="empty centered">
                 <Code2 size={45} />
                 <h1>Un espace pour votre code.</h1>
@@ -791,7 +1194,7 @@ export default function App() {
                     <FolderOpen size={16} />
                     Ouvrir un dossier
                   </button>
-                  <button onClick={() => setClone("")}>
+                  <button onClick={() => openCloneDialog()}>
                     <FolderGit2 size={16} />
                     Cloner depuis GitHub
                   </button>
@@ -803,7 +1206,28 @@ export default function App() {
         {/* The status bar is the one place a run reports itself. From any
             page, a glance at the bottom edge says what is happening, for how
             long, and how to stop it. */}
-        <footer className="app-status" role="status">
+        <footer className="app-status">
+          <span className="sr-only" role="status">
+            {localRunning
+              ? "Analyse locale en cours"
+              : busy ||
+                {
+                  stop_requested: "Arrêt du travail demandé",
+                  rejected: "Refus de la plateforme",
+                  detached: "Suivi du travail interrompu",
+                  packing: "Préparation de l’archive",
+                  uploading: "Envoi des fichiers",
+                  verifying: "Vérification des fichiers",
+                  quoting: "Calcul du devis",
+                  running: "Analyse cloud en cours",
+                  done: "Analyse terminée",
+                  cancelled: "Analyse annulée",
+                  failed: "Échec de l’analyse",
+                  idle: "",
+                  quoted: "Devis disponible",
+                  expired: "Devis expiré",
+                }[cloudRun.phase.phase]}
+          </span>
           <span className="grow">
             {running(cloudRun.phase) ? (
               <>
@@ -813,18 +1237,31 @@ export default function App() {
                   cloudRun.seconds,
                   typicalSeconds(cloud.jobs),
                 )}
-                <button
-                  className="text-button"
-                  disabled={cloudRun.busy}
-                  onClick={() => void cloudRun.cancel(cloud.org)}
-                >
-                  Annuler
-                </button>
+                {cloudPhase !== "stop_requested" && (
+                  <button
+                    className="text-button"
+                    onClick={() => void cloudRun.cancel()}
+                  >
+                    Annuler
+                  </button>
+                )}
               </>
             ) : localRunning ? (
               <>
                 <LoaderCircle className="spin" size={13} />
-                Analyse locale en cours · {waited} s
+                {localProgress?.discovering
+                  ? "Découverte des sources"
+                  : "Analyse locale en cours"}{" "}
+                · {waited} s
+                {localProgress && (
+                  <>
+                    {" · "}
+                    {localProgress.counts.discovered} découverts ·{" "}
+                    {localProgress.counts.completed} terminés ·{" "}
+                    {localProgress.counts.skipped} ignorés ·{" "}
+                    {localProgress.counts.failed} en échec
+                  </>
+                )}
                 <button
                   className="text-button"
                   onClick={() =>
@@ -842,6 +1279,24 @@ export default function App() {
                 {busy}
                 {waited > 0 && ` · ${waited} s`}
               </>
+            ) : cloudPhase === "cancelled" ||
+              cloudPhase === "rejected" ||
+              cloudPhase === "detached" ? (
+              <>
+                {describe(cloudRun.phase, 0)}
+                {cloudRun.phase.phase === "detached" && visibleCloudTarget && (
+                  <button
+                    className="text-button"
+                    onClick={() => {
+                      if (cloudRun.phase.phase === "detached") {
+                        void openCloudResult(cloudRun.phase.job);
+                      }
+                    }}
+                  >
+                    Voir le statut
+                  </button>
+                )}
+              </>
             ) : !native ? (
               "Aperçu de l’interface"
             ) : null}
@@ -851,30 +1306,30 @@ export default function App() {
       </div>
       {/* A quote is a decision, not news: nothing is spent until it is taken,
           so it is offered wherever the reader happens to be. */}
-      {cloudRun.phase.phase === "quoted" &&
-        (page !== "analyses" || selectedJob) && (
-          <div className="toast decision" role="alert">
-            <span>
-              <strong>
-                {cloudRun.phase.ctu.toLocaleString("fr-FR")} CTU seront débités
-              </strong>
-              <small>Rien n’a encore été débité pour cette analyse.</small>
-            </span>
-            <button
-              className="primary"
-              disabled={cloudRun.busy}
-              onClick={() => void cloudRun.approve(cloud.org)}
-            >
-              Lancer l’analyse
-            </button>
-            <button
-              disabled={cloudRun.busy}
-              onClick={() => void cloudRun.cancel(cloud.org)}
-            >
-              Refuser
-            </button>
-          </div>
-        )}
+      {quote && (page !== "analyses" || selectedJob) && (
+        <div className="toast decision" role="alert">
+          <span>
+            <strong>
+              {quote.ctu.toLocaleString("fr-FR")} CTU seront débités
+            </strong>
+            <small>Rien n’a encore été débité pour cette analyse.</small>
+            <small>{quoteDetails(quote)}</small>
+          </span>
+          <button
+            className="primary"
+            disabled={cloudRun.busy}
+            onClick={() => void cloudRun.approve(quote.job)}
+          >
+            Lancer l’analyse
+          </button>
+          <button
+            disabled={cloudRun.busy}
+            onClick={() => void cloudRun.cancel(quote.job)}
+          >
+            Refuser
+          </button>
+        </div>
+      )}
       {finishedJob &&
         visibleCloudTarget &&
         (page !== "analyses" || selectedJob) && (
@@ -902,6 +1357,11 @@ export default function App() {
         <div
           className="toast"
           role="status"
+          onFocus={() => setMessageFocused(true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget))
+              setMessageFocused(false);
+          }}
           onMouseEnter={() => setHoldMessage(true)}
           onMouseLeave={() => setHoldMessage(false)}
         >
@@ -915,6 +1375,11 @@ export default function App() {
           </button>
         </div>
       )}
+      {endingSession && (
+        <Dialog title="Fermeture de la session" close={() => {}}>
+          <p role="status">Finalisation en cours…</p>
+        </Dialog>
+      )}
       {login && (
         <Login
           close={() => setLogin(false)}
@@ -923,16 +1388,23 @@ export default function App() {
           }}
         />
       )}
-      {launch && (
+      {launch && !login && (
         <AnalysisLaunch
           launch={launch}
+          signIn={cloud.me ? undefined : () => setLogin(true)}
           analyserInfo={analyserInfo}
           analyserError={analyserError}
-          localTools={localTools}
           installing={installing}
           preparing={preparing}
           dirty={dirty}
-          fileDirty={!!(launch.file && editor.current?.hasDrafts(launch.file))}
+          fileDirty={
+            !!(
+              launch.file &&
+              editorHandles.current
+                .get(launch.workspace.id)
+                ?.hasDrafts(launch.file)
+            )
+          }
           org={cloud.me ? cloud.org : undefined}
           launchError={launchError}
           runAnalysis={runAnalysis}
@@ -951,7 +1423,6 @@ export default function App() {
             void openFolder().then((target) => {
               if (target) {
                 setLaunchError("");
-                setLocalTools([]);
                 setLaunch({ workspace: target });
               }
             });
@@ -989,8 +1460,13 @@ export default function App() {
               ))}
             </datalist>
           </label>
+          {cloneError && (
+            <p role="alert" className="error">
+              {cloneError}
+            </p>
+          )}
           {busy ? (
-            <p role="status" className="operation">
+            <p className="operation">
               <LoaderCircle className="spin" size={16} />
               {busy}
               {waited > 0 && <span className="muted"> · {waited} s</span>}
@@ -1003,13 +1479,21 @@ export default function App() {
             </p>
           )}
           <footer>
-            <button disabled={!!busy} onClick={() => setClone(null)}>
+            <button
+              onClick={() =>
+                busy
+                  ? void desktop
+                      .cancelClone()
+                      .catch((e) => setCloneError(errorMessage(e)))
+                  : setClone(null)
+              }
+            >
               Annuler
             </button>
             <button
               className="primary"
               disabled={!clone.trim() || !!busy}
-              onClick={() => void cloneRepo()}
+              onClick={() => void cloneRepo(clone)}
             >
               {busy ? "Clonage…" : "Cloner"}
             </button>

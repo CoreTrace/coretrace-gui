@@ -7,34 +7,120 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { createRef, useEffect, useRef } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { WorkspaceEditor } from "./WorkspaceEditor";
+import type { OnMount } from "@monaco-editor/react";
+import { WorkspaceEditor, type EditorHandle } from "./WorkspaceEditor";
 import { ConfirmProvider } from "../components/Dialog";
 import { desktop } from "../bridge";
 import type { Document } from "../types";
 
 vi.mock("../bridge", () => ({
-  desktop: { files: vi.fn(), read: vi.fn(), save: vi.fn(), allFiles: vi.fn() },
+  desktop: {
+    files: vi.fn(),
+    read: vi.fn(),
+    save: vi.fn(),
+    saveCopy: vi.fn(),
+    allFiles: vi.fn(),
+  },
   errorMessage: (e: unknown) => String(e),
 }));
+const models = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      {
+        value: string;
+        version: number;
+        getAlternativeVersionId: () => number;
+        getValue: () => string;
+        setValue: (text: string) => void;
+        dispose: () => void;
+      }
+    >(),
+);
+const reads = vi.hoisted(() => vi.fn());
 vi.mock("@monaco-editor/react", () => ({
   loader: { config: vi.fn() },
   default: ({
-    value,
-    onChange,
+    path,
+    defaultValue,
+    onMount,
   }: {
-    value: string;
-    onChange: (value: string) => void;
-  }) => (
-    <textarea
-      aria-label="Editor buffer"
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-    />
-  ),
+    path: string;
+    defaultValue: string;
+    onMount: OnMount;
+  }) => {
+    const input = useRef<HTMLTextAreaElement>(null);
+    const currentPath = useRef(path);
+    const modelChanged = useRef<() => void>(null);
+    const contentChanged = useRef<() => void>(null);
+    useEffect(() => {
+      const field = input.current!;
+      const model: NonNullable<ReturnType<typeof models.get>> = models.get(
+        path,
+      ) ?? {
+        value: defaultValue,
+        version: 1,
+        getAlternativeVersionId: () => model.version,
+        getValue: () => {
+          reads();
+          return model.value;
+        },
+        setValue: (text: string) => {
+          model.value = text;
+          model.version++;
+          field.value = text;
+          contentChanged.current?.();
+        },
+        dispose: () => models.delete(path),
+      };
+      models.set(path, model);
+      currentPath.current = path;
+      field.value = model.value;
+      modelChanged.current?.();
+    }, [path]);
+    useEffect(() => {
+      onMount(
+        {
+          focus() {},
+          getModel: () => models.get(currentPath.current),
+          onDidChangeModel: (listener: () => void) => {
+            modelChanged.current = listener;
+            return {
+              dispose: () => {
+                modelChanged.current = null;
+              },
+            };
+          },
+          onDidChangeModelContent: (listener: () => void) => {
+            contentChanged.current = listener;
+            return {
+              dispose: () => {
+                contentChanged.current = null;
+              },
+            };
+          },
+        } as unknown as Parameters<OnMount>[0],
+        {} as Parameters<OnMount>[1],
+      );
+    }, []);
+    return (
+      <textarea
+        ref={input}
+        aria-label="Editor buffer"
+        onChange={(event) => {
+          models.get(path)!.setValue(event.target.value);
+        }}
+      />
+    );
+  },
 }));
-vi.mock("monaco-editor/esm/vs/editor/editor.api", () => ({}));
+vi.mock("monaco-editor/esm/vs/editor/editor.api", () => ({
+  Uri: { parse: (uri: string) => uri },
+  editor: { getModel: (uri: string) => models.get(uri) },
+}));
 vi.mock("monaco-editor/esm/vs/basic-languages/monaco.contribution", () => ({}));
 vi.mock("monaco-editor/esm/vs/editor/editor.worker?worker", () => ({
   default: class {},
@@ -43,6 +129,7 @@ afterEach(cleanup);
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute("open", "");
+    this.querySelector("button")?.focus();
   };
   HTMLDialogElement.prototype.close = function () {
     this.removeAttribute("open");
@@ -50,9 +137,10 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(desktop.files).mockResolvedValue([
-    { name: "main.ts", path: "main.ts", directory: false },
-  ]);
+  vi.mocked(desktop.files).mockResolvedValue({
+    entries: [{ name: "main.ts", path: "main.ts", directory: false }],
+    total: 1,
+  });
   vi.mocked(desktop.read).mockResolvedValue({
     content: "original",
     revision: "revision-1",
@@ -72,7 +160,9 @@ async function openEditor() {
       />
     </ConfirmProvider>,
   );
-  await userEvent.click(await screen.findByRole("button", { name: "main.ts" }));
+  await userEvent.click(
+    await screen.findByRole("treeitem", { name: "main.ts" }),
+  );
   await screen.findByRole("textbox", { name: "Editor buffer" });
   return { notify, dirty };
 }
@@ -105,6 +195,69 @@ it("keeps edits made while an earlier save is in flight", async () => {
     "revision-1",
   );
 });
+it("updates dirtiness without reading full text on each edit", async () => {
+  const { dirty } = await openEditor();
+  const buffer = screen.getByRole("textbox", { name: "Editor buffer" });
+  fireEvent.change(buffer, { target: { value: "draft".repeat(100_000) } });
+  fireEvent.change(buffer, {
+    target: { value: "draft".repeat(100_000) + "!" },
+  });
+  expect(reads).not.toHaveBeenCalled();
+  expect(dirty.mock.calls).toEqual([[false], [true]]);
+});
+
+it("routes the save shortcut to the visible root after switching back", async () => {
+  vi.mocked(desktop.save).mockImplementation(async (_id, _path, content) => ({
+    content,
+    revision: "saved",
+  }));
+  function roots(visible: string) {
+    return (
+      <ConfirmProvider>
+        {["a", "b"].map((id) => (
+          <div key={id} hidden={id !== visible}>
+            <WorkspaceEditor
+              workspace={{ id, name: id, path: `C:/${id}` }}
+              restore={{ paths: ["main.ts"], active: "main.ts" }}
+              visible={id === visible}
+              dirtyChanged={vi.fn()}
+              run={vi.fn()}
+              busy={false}
+              notify={vi.fn()}
+            />
+          </div>
+        ))}
+      </ConfirmProvider>
+    );
+  }
+  const { rerender } = render(roots("a"));
+  let buffer = await screen.findByRole("textbox", { name: "Editor buffer" });
+  fireEvent.change(buffer, { target: { value: "draft a" } });
+  rerender(roots("b"));
+  buffer = await screen.findByRole("textbox", { name: "Editor buffer" });
+  fireEvent.change(buffer, { target: { value: "draft b" } });
+  fireEvent.keyDown(buffer, { key: "s", ctrlKey: true });
+  await waitFor(() =>
+    expect(desktop.save).toHaveBeenCalledWith(
+      "b",
+      "main.ts",
+      "draft b",
+      "revision-1",
+    ),
+  );
+  rerender(roots("a"));
+  buffer = await screen.findByRole("textbox", { name: "Editor buffer" });
+  fireEvent.keyDown(buffer, { key: "s", ctrlKey: true });
+  await waitFor(() =>
+    expect(desktop.save).toHaveBeenCalledWith(
+      "a",
+      "main.ts",
+      "draft a",
+      "revision-1",
+    ),
+  );
+});
+
 it("keeps a conflicted draft and respects cancelling a dirty-tab close", async () => {
   vi.mocked(desktop.save).mockRejectedValue(new Error("File changed on disk"));
   const { notify } = await openEditor();
@@ -123,10 +276,99 @@ it("keeps a conflicted draft and respects cancelling a dirty-tab close", async (
   expect((buffer as HTMLTextAreaElement).value).toBe("my draft");
 });
 
+it("compares, copies, cancels and reloads a conflicted tab", async () => {
+  vi.mocked(desktop.save).mockRejectedValue("FILE_CONFLICT");
+  await openEditor();
+  vi.mocked(desktop.read).mockResolvedValue({
+    content: "external edit",
+    revision: "revision-2",
+  });
+  vi.mocked(desktop.saveCopy).mockResolvedValue({
+    content: "my draft",
+    revision: "copy",
+  });
+  const user = userEvent.setup();
+  const buffer = screen.getByRole("textbox", {
+    name: "Editor buffer",
+  }) as HTMLTextAreaElement;
+  fireEvent.change(buffer, { target: { value: "my draft" } });
+  await user.click(screen.getByRole("button", { name: "Enregistrer" }));
+  const recover = await screen.findByRole("button", {
+    name: "Résoudre le conflit",
+  });
+  await user.click(recover);
+  let dialog = screen.getByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "Comparer" }));
+  expect(
+    (
+      (await within(dialog).findByLabelText(
+        "Sur le disque",
+      )) as HTMLTextAreaElement
+    ).value,
+  ).toBe("external edit");
+  expect(
+    (within(dialog).getByLabelText("Votre brouillon") as HTMLTextAreaElement)
+      .value,
+  ).toBe("my draft");
+  await user.click(within(dialog).getByRole("button", { name: "Annuler" }));
+  expect(buffer.value).toBe("my draft");
+  await user.click(recover);
+  dialog = screen.getByRole("dialog");
+  await user.click(
+    within(dialog).getByRole("button", { name: "Enregistrer une copie" }),
+  );
+  expect(desktop.saveCopy).toHaveBeenCalledWith(
+    "workspace-1",
+    "main.ts.draft",
+    "my draft",
+  );
+  expect(buffer.value).toBe("my draft");
+  await user.click(recover);
+  dialog = screen.getByRole("dialog");
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Recharger et abandonner le brouillon",
+    }),
+  );
+  await waitFor(() => expect(buffer.value).toBe("external edit"));
+  expect(
+    screen.queryByRole("button", { name: "Résoudre le conflit" }),
+  ).toBeNull();
+});
+
+it("disposes closed models and leaves other open models available", async () => {
+  vi.mocked(desktop.files).mockResolvedValue({
+    entries: [
+      { name: "main.ts", path: "main.ts", directory: false },
+      { name: "main.ts", path: "src/main.ts", directory: false },
+    ],
+    total: 2,
+  });
+  const { unmount } = render(
+    <ConfirmProvider>
+      <WorkspaceEditor
+        workspace={{ id: "workspace-1", name: "project", path: "C:/project" }}
+        dirtyChanged={vi.fn()}
+        run={vi.fn()}
+        busy={false}
+        notify={vi.fn()}
+      />
+    </ConfirmProvider>,
+  );
+  const items = await screen.findAllByRole("treeitem");
+  await userEvent.click(items[0]);
+  await userEvent.click(items[1]);
+  expect(models.size).toBe(2);
+  expect(screen.getByRole("tab", { name: "src/main.ts" })).toBeDefined();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Fermer src/main.ts" }),
+  );
+  expect(models.size).toBe(1);
+  unmount();
+  expect(models.size).toBe(0);
+});
+
 it("reopens the files a folder had open, from disk", async () => {
-  // Switching folders remounts the editor, so tabs were lost. What comes back
-  // is which files were open, never their unsaved drafts: switching discards
-  // those by design, and resurrecting them would contradict the warning.
   const tabsChanged = vi.fn();
   render(
     <ConfirmProvider>
@@ -183,22 +425,48 @@ it("folds a folder away and back", async () => {
       />
     </ConfirmProvider>,
   );
-  expect(await screen.findByRole("button", { name: "main.ts" })).toBeDefined();
+  expect(
+    await screen.findByRole("treeitem", { name: "main.ts" }),
+  ).toBeDefined();
 
   await userEvent.click(
     screen.getByRole("button", { name: "Replier project" }),
   );
-  expect(screen.queryByRole("button", { name: "main.ts" })).toBeNull();
+  expect(screen.queryByRole("treeitem", { name: "main.ts" })).toBeNull();
 
   await userEvent.click(
     screen.getByRole("button", { name: "Déplier project" }),
   );
-  expect(await screen.findByRole("button", { name: "main.ts" })).toBeDefined();
+  expect(
+    await screen.findByRole("treeitem", { name: "main.ts" }),
+  ).toBeDefined();
 });
 
-it("opens a file by name with Ctrl+P", async () => {
-  // A tree is fine for seventeen files and useless for seventeen hundred.
-  vi.mocked(desktop.allFiles).mockResolvedValue(["src/main.ts", "src/util.ts"]);
+it("keeps a wide tree bounded and moves focus between nested entries", async () => {
+  vi.mocked(desktop.files).mockImplementation(
+    async (_workspace, path, offset) => {
+      if (path === "src") {
+        return {
+          entries: [{ path: "src/child.c", name: "child.c", directory: false }],
+          total: 1,
+        };
+      }
+      const start = offset ?? 0;
+      return {
+        total: 5_001,
+        entries: Array.from({ length: 100 }, (_, index) =>
+          start + index === 0
+            ? { name: "src", path: "src", directory: true }
+            : {
+                name: `file-${start + index}.c`,
+                path: `file-${start + index}.c`,
+                directory: false,
+              },
+        ),
+      };
+    },
+  );
+  const user = userEvent.setup();
   render(
     <ConfirmProvider>
       <WorkspaceEditor
@@ -210,15 +478,90 @@ it("opens a file by name with Ctrl+P", async () => {
       />
     </ConfirmProvider>,
   );
-  await screen.findByRole("button", { name: "main.ts" });
+  const tree = await screen.findByRole("tree");
+  const folder = await within(tree).findByRole("treeitem", { name: "src" });
+  expect(tree.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+  folder.focus();
+  await user.keyboard("{ArrowRight}");
+  const child = await within(tree).findByRole("treeitem", { name: "child.c" });
+  await user.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(child);
+  await user.keyboard("{ArrowLeft}");
+  expect(document.activeElement).toBe(folder);
+  await user.keyboard("{ArrowLeft}");
+  expect(within(tree).queryByRole("treeitem", { name: "child.c" })).toBeNull();
+  await user.keyboard("{End}{Enter}");
+  expect(
+    await within(tree).findByRole("treeitem", { name: "file-100.c" }),
+  ).toBeDefined();
+  expect(within(tree).getAllByRole("treeitem")).toHaveLength(102);
+  expect(within(tree).queryByRole("treeitem", { name: "file-1.c" })).toBeNull();
+});
+
+it("opens a file by name with Ctrl+P", async () => {
+  // A tree is fine for seventeen files and useless for seventeen hundred.
+  vi.mocked(desktop.allFiles).mockResolvedValue({
+    paths: ["src/main.ts", "src/util.ts"],
+    partial: false,
+  });
+  render(
+    <ConfirmProvider>
+      <WorkspaceEditor
+        workspace={{ id: "workspace-1", name: "project", path: "C:/project" }}
+        dirtyChanged={vi.fn()}
+        run={vi.fn()}
+        busy={false}
+        notify={vi.fn()}
+      />
+    </ConfirmProvider>,
+  );
+  await screen.findByRole("treeitem", { name: "main.ts" });
   fireEvent.keyDown(window, { key: "p", ctrlKey: true });
-  const box = await screen.findByRole("textbox", { name: "Nom du fichier" });
+  const box = await screen.findByRole("combobox", { name: "Nom du fichier" });
   await userEvent.type(box, "uti");
   expect(await screen.findByRole("option", { name: /util\.ts/ })).toBeDefined();
   expect(screen.queryByRole("option", { name: /main\.ts/ })).toBeNull();
   await userEvent.keyboard("{Enter}");
   await waitFor(() =>
     expect(desktop.read).toHaveBeenCalledWith("workspace-1", "src/util.ts"),
+  );
+});
+
+it("announces and opens the 40th option by keyboard, then accepts a direct path", async () => {
+  vi.mocked(desktop.allFiles).mockResolvedValue({
+    paths: Array.from({ length: 50 }, (_, n) => `src/file-${n + 1}.ts`),
+    partial: true,
+  });
+  await openEditor();
+  const user = userEvent.setup();
+  fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+  const input = screen.getByRole("combobox", { name: "Nom du fichier" });
+  expect(document.activeElement).toBe(input);
+  await screen.findByRole("option", { name: /file-40\.ts/ });
+  const announcement = screen.getByRole("status", {
+    name: "Fichier sélectionné",
+  });
+  for (let i = 0; i < 39; i++)
+    fireEvent.keyDown(input, { key: "ArrowDown", repeat: i > 0 });
+  expect(announcement.textContent).toBe("");
+  const active = document.getElementById(
+    input.getAttribute("aria-activedescendant")!,
+  );
+  expect(active?.textContent).toContain("src/file-40.ts");
+  await waitFor(() => {
+    expect(announcement.textContent).toBe("src/file-40.ts");
+  });
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(desktop.read).toHaveBeenCalledWith("workspace-1", "src/file-40.ts"),
+  );
+  fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+  await user.type(screen.getByRole("combobox"), "nested/omitted.c{Enter}");
+  await waitFor(() =>
+    expect(desktop.read).toHaveBeenCalledWith(
+      "workspace-1",
+      "nested/omitted.c",
+    ),
   );
 });
 
@@ -240,4 +583,49 @@ it("offers folder analysis before a file is opened", async () => {
   );
   expect(run).toHaveBeenCalledWith(undefined);
   expect(desktop.read).not.toHaveBeenCalled();
+});
+
+it("opens verified bytes and keeps the editor on its current report when a tab revision is stale", async () => {
+  const ref = createRef<EditorHandle>();
+  render(
+    <ConfirmProvider>
+      <WorkspaceEditor
+        busy={false}
+        ref={ref}
+        workspace={{ id: "workspace-1", name: "project", path: "C:/project" }}
+        dirtyChanged={vi.fn()}
+        run={vi.fn()}
+        notify={vi.fn()}
+      />
+    </ConfirmProvider>,
+  );
+  await act(() => ref.current!.open("main.ts"));
+  const stale = ref.current!.open("main.ts", undefined, {
+    content: "revision from Git",
+    revision: "git-revision",
+  });
+  await expect(stale).rejects.toThrow("une autre révision");
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: "Editor buffer",
+      }) as HTMLTextAreaElement
+    ).value,
+  ).toBe("original");
+
+  vi.mocked(desktop.read).mockClear();
+  await act(() =>
+    ref.current!.open("verified.ts", undefined, {
+      content: "verified content",
+      revision: "verified-revision",
+    }),
+  );
+  expect(desktop.read).not.toHaveBeenCalled();
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: "Editor buffer",
+      }) as HTMLTextAreaElement
+    ).value,
+  ).toBe("verified content");
 });
