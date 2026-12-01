@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   buildConfigPayload,
@@ -49,7 +50,7 @@ export function ToolOptionsEditor({
   const importConfig = () => {
     try {
       if (exchange.length > 64 * 1024)
-        throw new Error("Le document dépasse 64 Kio.");
+        throw new Error(msg("Le document dépasse 64 Kio."));
       const next = importOptions(exchange, tools);
       change(next);
       setExchangeError("");
@@ -59,9 +60,9 @@ export function ToolOptionsEditor({
   };
   return (
     <fieldset className="tool-picker" disabled={disabled}>
-      <legend>Paramètres des outils</legend>
+      <legend>{msg("Paramètres des outils")}</legend>
       <p className="muted small">
-        Les paramètres hérités conservent leurs valeurs par défaut.
+        {msg("Les paramètres hérités conservent leurs valeurs par défaut.")}
       </p>
       <div className="inline">
         <button
@@ -69,14 +70,14 @@ export function ToolOptionsEditor({
           aria-pressed={!expert}
           onClick={() => setExpert(false)}
         >
-          Guidé
+          {msg("Guidé")}
         </button>
         <button
           type="button"
           aria-pressed={expert}
           onClick={() => setExpert(true)}
         >
-          Expert
+          {msg("Expert")}
         </button>
       </div>
       {tools.map(({ id, version, fields }) => {
@@ -96,7 +97,7 @@ export function ToolOptionsEditor({
             </summary>
             {!shown.length && (
               <p className="muted small">
-                Passez en mode expert pour voir les paramètres avancés.
+                {msg("Passez en mode expert pour voir les paramètres avancés.")}
               </p>
             )}
             {groups.map((group) => (
@@ -131,9 +132,11 @@ export function ToolOptionsEditor({
       })}
       {portable && expert && (
         <details>
-          <summary>Importer ou exporter la configuration cloud</summary>
+          <summary>
+            {msg("Importer ou exporter la configuration cloud")}
+          </summary>
           <label>
-            Configuration JSON
+            {msg("Configuration JSON")}
             <textarea
               value={exchange}
               onChange={(e) => setExchange(e.target.value)}
@@ -141,7 +144,7 @@ export function ToolOptionsEditor({
           </label>
           <div className="inline">
             <button type="button" onClick={importConfig}>
-              Importer
+              {msg("Importer")}
             </button>
             <button
               type="button"
@@ -160,7 +163,7 @@ export function ToolOptionsEditor({
                 setExchangeError("");
               }}
             >
-              Exporter
+              {msg("Exporter")}
             </button>
           </div>
           {exchangeError && (
@@ -190,13 +193,13 @@ export function importOptions(
     Object.keys(parsed).some((k) => k !== "config_version" && k !== "tools")
   ) {
     throw new Error(
-      "La configuration cloud doit utiliser le format version 2.",
+      msg("La configuration cloud doit utiliser le format version 2."),
     );
   }
   const entries = Object.entries(parsed.tools).map(([id, options]) => {
     const tool = tools.find((tool) => tool.id === id);
     if (!tool || !isRecord(options))
-      throw new Error(`Outil indisponible ou non sélectionné : ${id}.`);
+      throw new Error(msg("Outil indisponible ou non sélectionné : {0}.", id));
     const used = options as ToolOptions;
     const visible = new Set(
       visibleFields(tool.fields, used)
@@ -205,7 +208,7 @@ export function importOptions(
     );
     for (const name of Object.keys(used)) {
       if (!visible.has(name))
-        throw new Error(`Paramètre indisponible : ${id} / ${name}.`);
+        throw new Error(msg("Paramètre indisponible : {0} / {1}.", id, name));
     }
     const [error] = Object.entries(validateOptions(tool.fields, used));
     if (error) throw new Error(`${id} / ${error[0]} : ${error[1]}`);
@@ -239,8 +242,8 @@ function OptionControl({
   };
   const inherit =
     field.defaultValue === undefined
-      ? "Valeur de l’outil"
-      : `Par défaut : ${formatOptionValue(field, field.defaultValue)}`;
+      ? msg("Valeur de l’outil")
+      : msg("Par défaut : {0}", formatOptionValue(field, field.defaultValue));
   return (
     <div className="field">
       <label htmlFor={id}>{field.label}</label>
@@ -262,8 +265,8 @@ function OptionControl({
           <option value="">{inherit}</option>
           {field.kind === "boolean" ? (
             <>
-              <option value="value:true">Oui</option>
-              <option value="value:false">Non</option>
+              <option value="value:true">{msg("Oui")}</option>
+              <option value="value:false">{msg("Non")}</option>
             </>
           ) : (
             field.choices.map(({ value, label }) => (
@@ -332,7 +335,7 @@ function OptionControl({
         field.kind !== "boolean" &&
         field.kind !== "enum" && (
           <button type="button" onClick={() => change(undefined)}>
-            Hériter
+            {msg("Hériter")}
           </button>
         )}
     </div>
@@ -343,7 +346,7 @@ export function QuoteToolOptions({ tools }: { tools?: QuotedTool[] }) {
   if (!tools?.length) return null;
   return (
     <details className="quote-tools">
-      <summary>Outils et paramètres effectifs</summary>
+      <summary>{msg("Outils et paramètres effectifs")}</summary>
       {tools.map(({ id, version, config, options }) => (
         <section key={id}>
           <strong>
@@ -356,10 +359,10 @@ export function QuoteToolOptions({ tools }: { tools?: QuotedTool[] }) {
                   <dt>{name}</dt>
                   <dd>
                     {value === undefined
-                      ? "Valeur de l’outil"
+                      ? msg("Valeur de l’outil")
                       : JSON.stringify(value)}
                     {source !== "request" && value !== undefined
-                      ? " (hérité)"
+                      ? msg(" (hérité)")
                       : ""}
                   </dd>
                 </div>
@@ -375,7 +378,9 @@ export function QuoteToolOptions({ tools }: { tools?: QuotedTool[] }) {
               ))}
             </dl>
           ) : (
-            <p className="muted small">Paramètres par défaut de l’outil.</p>
+            <p className="muted small">
+              {msg("Paramètres par défaut de l’outil.")}
+            </p>
           )}
         </section>
       ))}

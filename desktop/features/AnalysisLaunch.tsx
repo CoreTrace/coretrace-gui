@@ -104,10 +104,10 @@ export function AnalysisLaunch({
         return {
           ...field,
           locked: plan
-            ? `Inclus dans l’offre ${plan}`
+            ? msg("Inclus dans l’offre {0}", plan)
             : cloudEntitlements
-              ? "Indisponible dans votre offre"
-              : "Droits de l’organisation non vérifiés",
+              ? msg("Indisponible dans votre offre")
+              : msg("Droits de l’organisation non vérifiés"),
         };
       }),
     }))
@@ -222,7 +222,7 @@ export function AnalysisLaunch({
                     ? msg("Enregistrer et analyser le dossier")
                     : msg("Analyser le dossier")
                   : installing
-                    ? "Analyser après la préparation"
+                    ? msg("Analyser après la préparation")
                     : msg("Télécharger et analyser le dossier")}
               </button>
               {launch.file && (

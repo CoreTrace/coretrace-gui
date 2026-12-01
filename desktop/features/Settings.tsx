@@ -363,7 +363,7 @@ export function Settings({
               disabled={installing}
               onClick={() => void prepareAnalyser?.().catch(() => {})}
             >
-              Réessayer la préparation
+              {msg("Réessayer la préparation")}
             </button>
           </div>
         )}

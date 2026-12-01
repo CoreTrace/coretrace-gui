@@ -1,3 +1,4 @@
+import { msg } from "./i18n";
 // Adapted from coretrace-web/components/app/tool-config/options.ts.
 // Pure helpers for the per-tool option editor: fields from a tool's JSON Schema and presentation
 // hints, which fields apply, validation of what the person touched, and the version 2 config the
@@ -141,7 +142,7 @@ export function schemaFields(schema: unknown, ui?: unknown): OptionField[] {
           kind,
           label: text(hint.label) ?? humanise(name),
           description: text(hint.description) ?? text(raw.description),
-          group: text(hint.group) ?? "General",
+          group: text(hint.group) ?? msg("Général"),
           order: number(hint.order) ?? Number.MAX_SAFE_INTEGER,
           unit: text(hint.unit),
           advanced: hint.advanced === true,
@@ -194,10 +195,10 @@ export function changedOptions(
 
 function checkBounds(field: OptionField, value: number): string | undefined {
   if (field.minimum !== undefined && value < field.minimum) {
-    return `Must be at least ${field.minimum}.`;
+    return msg("La valeur doit être au moins {0}.", field.minimum);
   }
   if (field.maximum !== undefined && value > field.maximum) {
-    return `Must be at most ${field.maximum}.`;
+    return msg("La valeur doit être au plus {0}.", field.maximum);
   }
   return undefined;
 }
@@ -205,10 +206,10 @@ function checkBounds(field: OptionField, value: number): string | undefined {
 // `required` only demands the property is present, so an empty list is refused only by minItems.
 function checkItems(field: OptionField, items: string[]): string | undefined {
   if (field.minItems !== undefined && items.length < field.minItems) {
-    return `Choose at least ${field.minItems}.`;
+    return msg("Choisissez au moins {0} éléments.", field.minItems);
   }
   if (field.maxItems !== undefined && items.length > field.maxItems) {
-    return `Choose at most ${field.maxItems}.`;
+    return msg("Choisissez au plus {0} éléments.", field.maxItems);
   }
   return undefined;
 }
@@ -219,39 +220,43 @@ function checkOption(
 ): string | undefined {
   if (value === undefined) {
     return field.required && field.defaultValue === undefined
-      ? "This setting is required."
+      ? msg("Ce paramètre est obligatoire.")
       : undefined;
   }
   switch (field.kind) {
     case "boolean":
-      return typeof value === "boolean" ? undefined : "Choose yes or no.";
+      return typeof value === "boolean"
+        ? undefined
+        : msg("Choisissez oui ou non.");
     case "integer":
     case "number":
       if (typeof value !== "number" || !Number.isFinite(value))
-        return "Saisissez un nombre.";
+        return msg("Saisissez un nombre.");
       if (field.kind === "integer" && !Number.isInteger(value))
-        return "Enter a whole number.";
+        return msg("Saisissez un nombre entier.");
       return checkBounds(field, value);
     case "string":
-      if (typeof value !== "string") return "Enter text.";
+      if (typeof value !== "string") return msg("Saisissez du texte.");
       return field.required && value.trim() === ""
-        ? "This setting is required."
+        ? msg("Ce paramètre est obligatoire.")
         : undefined;
     case "enum":
       return typeof value === "string" &&
         field.choices.some((c) => c.value === value)
         ? undefined
-        : "Choose one of the listed values.";
+        : msg("Choisissez une valeur de la liste.");
     case "string-list": {
       const items = strings(value);
-      return items ? checkItems(field, items) : "Enter a list of text.";
+      return items
+        ? checkItems(field, items)
+        : msg("Saisissez une liste de valeurs.");
     }
     case "enum-list": {
       const items = strings(value);
       if (
         !items?.every((item) => field.choices.some((c) => c.value === item))
       ) {
-        return "Choose from the listed values.";
+        return msg("Choisissez des valeurs dans la liste.");
       }
       return checkItems(field, items);
     }
@@ -301,13 +306,13 @@ export function formatOptionValue(
   field: OptionField,
   value: OptionValue,
 ): string {
-  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "boolean") return value ? msg("Oui") : msg("Non");
   if (typeof value === "number")
     return field.unit ? `${value} ${field.unit}` : String(value);
   if (typeof value === "string") {
     return field.choices.find((c) => c.value === value)?.label ?? value;
   }
-  if (value.length === 0) return "none";
+  if (value.length === 0) return msg("Aucune valeur");
   return value
     .map((item) => field.choices.find((c) => c.value === item)?.label ?? item)
     .join(", ");

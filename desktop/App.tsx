@@ -596,7 +596,9 @@ export default function App() {
         if (!path) {
           const status = await desktop.analyserStatus();
           if (!status.path)
-            throw new Error(status.managedError || "CoreTrace indisponible.");
+            throw new Error(
+              status.managedError || msg("CoreTrace indisponible."),
+            );
         }
       }
       await editorHandles.current.get(target.id)?.saveDrafts(path);
