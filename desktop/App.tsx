@@ -1093,6 +1093,7 @@ export default function App() {
           </div>
           {page === "settings" && (
             <Settings
+              key={cloud.scope}
               cloud={cloud}
               analyser={analyser}
               setAnalyser={changeAnalyser}

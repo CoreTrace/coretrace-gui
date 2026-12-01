@@ -31,7 +31,7 @@ import type {
   Repository,
   Workspace,
 } from "../types";
-import { JobHistory } from "./Dashboard";
+import { CloudResourceNotice, JobHistory } from "./Dashboard";
 import { ReportCache } from "../reportCache";
 import { ReportParser } from "../reportParser";
 import { ReportDialog } from "./ReportDialog";
@@ -900,6 +900,13 @@ export function Analyses({
               {workspaceName ? `Analyser ${workspaceName}` : "Nouvelle analyse"}
             </button>
           </div>
+          {cloud.me && cloud.org && (
+            <CloudResourceNotice
+              state={cloud.states?.limits}
+              label="Quota"
+              retry={() => void cloud.refresh(["limits"])}
+            />
+          )}
           {activity && (localRunning || activity.error) && (
             <section className="panel">
               <h2>
