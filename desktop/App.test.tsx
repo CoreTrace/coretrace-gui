@@ -568,7 +568,11 @@ it("can stop a cloud run from the footer while confirmation is pending", async (
   expect(screen.queryByRole("button", { name: "Annuler" })).toBeNull();
   status.mockResolvedValue({ phase: "cancelled", spent: true });
   await act(async () => finishConfirmation());
-  expect(await screen.findByText(/Analyse annulée\. Les CTU/)).toBeDefined();
+  expect(
+    await screen.findByText(
+      /Les CTU réservés suivent les règles de la plateforme/,
+    ),
+  ).toBeDefined();
 });
 
 it("opens a finding in its producing workspace and preserves the report on failure", async () => {

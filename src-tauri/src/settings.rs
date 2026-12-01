@@ -15,6 +15,7 @@ const LOCAL_RUNS_KEPT: usize = 20;
 const LOCAL_REPORT_BYTES: usize = 1024 * 1024;
 const LOCAL_REPORT_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 const LOCAL_REPORT_READ_BYTES: u64 = 10 * 1024 * 1024;
+const REPORT_STORAGE_VERSION: u8 = 1;
 static SESSION_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +80,7 @@ pub struct Settings {
     pub workspaces: Vec<PathBuf>,
     /// Recent local runs, by folder, newest first.
     pub local_runs: HashMap<String, Vec<LocalRun>>,
+    report_storage_version: u8,
 }
 
 fn folder_key(folder: &Path) -> String {
@@ -229,6 +231,10 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     temporary.write_all(bytes).map_err(|e| e.to_string())?;
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
     temporary.persist(path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    std::fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -284,12 +290,19 @@ fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
 fn read_settings(path: &Path) -> Result<Settings, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Settings::default()),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Ok(Settings {
+                report_storage_version: REPORT_STORAGE_VERSION,
+                ..Settings::default()
+            })
+        }
         Err(e) => return Err(format!("Impossible de lire la session locale : {e}")),
     };
     let mut settings: Settings = serde_json::from_slice(&bytes)
         .map_err(|e| format!("La session locale est illisible. Le fichier a été conservé : {e}"))?;
-    let mut migrated = false;
+    let recover_sidecars = settings.report_storage_version < REPORT_STORAGE_VERSION;
+    settings.report_storage_version = REPORT_STORAGE_VERSION;
+    let mut migrated = recover_sidecars;
     for (folder, runs) in &mut settings.local_runs {
         for run in runs {
             if let Some(report) = run.report.take() {
@@ -299,6 +312,15 @@ fn read_settings(path: &Path) -> Result<Settings, String> {
                 run.report_available = true;
                 run.report_bytes = Some(compressed.len());
                 migrated = true;
+            } else if recover_sidecars && !run.report_available && run.report_unavailable.is_none()
+            {
+                // Older builds preserve run IDs but discard fields they do not recognize.
+                if let Ok(artifact) = std::fs::metadata(report_path(path, folder, &run.id)) {
+                    if artifact.is_file() {
+                        run.report_available = true;
+                        run.report_bytes = usize::try_from(artifact.len()).ok();
+                    }
+                }
             }
         }
     }
@@ -310,6 +332,9 @@ fn read_settings(path: &Path) -> Result<Settings, String> {
 }
 
 fn cleanup_orphan_reports(path: &Path, settings: &Settings) {
+    if !path.is_file() {
+        return;
+    }
     let dir = path.with_file_name("local-history-reports");
     let Ok(files) = std::fs::read_dir(dir) else {
         return;
@@ -552,6 +577,32 @@ mod tests {
         assert!(kept.exists() && orphan.exists());
         cleanup_orphan_reports(&path, &settings);
         assert!(kept.exists() && !orphan.exists());
+    }
+
+    #[test]
+    fn report_indexes_recover_after_an_older_build_rewrites_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let body = compress_report("report survived rollback").unwrap();
+        write_report(&path, "workspace", "run-id", &body).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "local_runs": { "workspace": [{
+                    "id": "run-id", "startedAt": 3, "label": "src/main.c",
+                    "files": 1, "exitCode": 0, "cancelled": false,
+                    "warnings": [], "report": null
+                }] }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let settings = read_settings(&path).unwrap();
+        let recovered = &settings.local_runs["workspace"][0];
+        assert!(recovered.report_available);
+        assert_eq!(recovered.report_bytes, Some(body.len()));
+        cleanup_orphan_reports(&path, &settings);
+        assert!(report_path(&path, "workspace", "run-id").exists());
     }
 
     #[test]
