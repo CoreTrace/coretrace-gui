@@ -1446,6 +1446,13 @@ dialog label {
 
 /* Findings grouped by severity: the heading separates the groups without
    turning each into a boxed section. */
+.findings-pagination {
+  margin-bottom: 12px;
+}
+.findings-pagination button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
 .finding-group + .finding-group {
   margin-top: 18px;
 }

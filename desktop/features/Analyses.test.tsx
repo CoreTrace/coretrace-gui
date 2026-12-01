@@ -157,6 +157,7 @@ it("renders report messages as text and sends a location to the editor", async (
     />,
   );
   expect(document.querySelector("img")).toBeNull();
+  expect(screen.queryByRole("navigation")).toBeNull();
   // The whole row is the target now; its name carries the location first.
   await userEvent.click(
     screen.getByRole("button", { name: /src\/main\.c:14/ }),
@@ -224,6 +225,64 @@ it("counts what the search actually shows", async () => {
     "overflow",
   );
   expect(screen.getByRole("heading", { name: /1 sur 3/ })).toBeDefined();
+});
+
+it("keeps a 5,000-finding report bounded while paging and searching", async () => {
+  const findings = Array.from({ length: 5_000 }, (_, i) => ({
+    rule: i >= 4_876 ? "late-match" : "ordinary",
+    level: i < 53 ? "error" : "warning",
+    path: "src/large.c",
+    line: i + 1,
+    message: `Diagnostic ${i + 1}`,
+  })).reverse();
+  const open = vi.fn();
+  const { container } = render(<Findings findings={findings} open={open} />);
+  const user = userEvent.setup();
+  const pagination = screen.getByRole("navigation", {
+    name: "Pagination des résultats",
+  });
+  const next = within(pagination).getByRole("button", { name: "Suivant" });
+  const previous = within(pagination).getByRole("button", {
+    name: "Précédent",
+  });
+  const expectPage = (range: string, rows = 50) => {
+    expect(within(pagination).getByRole("status").textContent).toBe(range);
+    expect(container.querySelectorAll("button.finding")).toHaveLength(rows);
+  };
+
+  expect(screen.getByRole("heading", { name: "Résultats 5000" })).toBeDefined();
+  expect(screen.getByRole("heading", { name: "Erreurs · 53" })).toBeDefined();
+  expect(screen.queryByText("Diagnostic 5000")).toBeNull();
+  expect(previous.getAttribute("aria-disabled")).toBe("true");
+  expectPage("1–50 sur 5000");
+  next.focus();
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(next);
+  expectPage("51–100 sur 5000");
+  expect(screen.getByRole("heading", { name: "Erreurs · 53" })).toBeDefined();
+  expect(
+    screen.getByRole("heading", { name: "Avertissements · 4947" }),
+  ).toBeDefined();
+  await user.click(next);
+  expectPage("101–150 sur 5000");
+  await user.click(previous);
+  expectPage("51–100 sur 5000");
+
+  await user.type(screen.getByLabelText("Filtrer les résultats"), "late-match");
+  expect(
+    screen.getByRole("heading", { name: "Résultats 124 sur 5000" }),
+  ).toBeDefined();
+  expectPage("1–50 sur 124");
+  await user.click(screen.getByRole("button", { name: /src\/large\.c:5000/ }));
+  expect(open).toHaveBeenCalledWith("src/large.c", 5000);
+  await user.click(next);
+  await user.click(next);
+  expectPage("101–124 sur 124", 24);
+  expect(next.getAttribute("aria-disabled")).toBe("true");
+  await user.keyboard("{Enter}");
+  expectPage("101–124 sur 124", 24);
+  await user.click(screen.getByRole("button", { name: "Effacer le filtre" }));
+  expectPage("1–50 sur 5000");
 });
 
 it("marks a level with its letter, not its name", () => {

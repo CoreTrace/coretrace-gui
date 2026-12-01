@@ -48,6 +48,8 @@ const GROUP: Record<string, string> = {
   other: "Autres",
 };
 
+const FINDINGS_PER_PAGE = 50;
+
 /** Reports of finished runs, which are immutable once written. */
 const reportCache = new Map<string, string>();
 
@@ -70,11 +72,43 @@ export function Findings({
   loading?: boolean;
 }) {
   const [search, setSearch] = useState("");
-  const filtered = findings.filter((f) =>
-    `${f.message} ${f.rule} ${f.path}`
-      .toLowerCase()
-      .includes(search.trim().toLowerCase()),
-  );
+  const [page, setPage] = useState(0);
+  const query = search.trim().toLowerCase();
+  const { groups, matchCount } = useMemo(() => {
+    const bySeverity = new Map<string, Finding[]>(
+      Object.keys(GROUP).map((level) => [level, []]),
+    );
+    const other: Finding[] = [];
+    bySeverity.set("other", other);
+    for (const finding of findings) {
+      if (
+        query &&
+        !`${finding.message} ${finding.rule} ${finding.path}`
+          .toLowerCase()
+          .includes(query)
+      ) {
+        continue;
+      }
+      const group = bySeverity.get(finding.level) ?? other;
+      group.push(finding);
+    }
+    let count = 0;
+    const groups = Array.from(bySeverity, ([level, findings]) => {
+      const start = count;
+      count += findings.length;
+      return { level, findings, start };
+    });
+    return { groups, matchCount: count };
+  }, [findings, query]);
+
+  const lastPage = Math.max(0, Math.ceil(matchCount / FINDINGS_PER_PAGE) - 1);
+  const currentPage = Math.min(page, lastPage);
+  const start = currentPage * FINDINGS_PER_PAGE;
+  const end = Math.min(start + FINDINGS_PER_PAGE, matchCount);
+  const updateSearch = (value: string) => {
+    setSearch(value);
+    setPage(0);
+  };
   return (
     <section>
       <div className="section-heading">
@@ -83,8 +117,8 @@ export function Findings({
           <span className="muted">
             {loading
               ? "…"
-              : search.trim()
-                ? `${filtered.length} sur ${findings.length}`
+              : query
+                ? `${matchCount} sur ${findings.length}`
                 : findings.length}
           </span>
         </h2>
@@ -94,11 +128,11 @@ export function Findings({
             aria-label="Filtrer les résultats"
             placeholder="Fichier, règle, message…"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => updateSearch(e.target.value)}
           />
         </label>
         {search && (
-          <button onClick={() => setSearch("")}>Effacer le filtre</button>
+          <button onClick={() => updateSearch("")}>Effacer le filtre</button>
         )}
       </div>
       {loading &&
@@ -115,35 +149,48 @@ export function Findings({
             <p className="skeleton line" />
           </article>
         ))}
+      {!loading && lastPage > 0 && (
+        <nav
+          className="findings-pagination inline"
+          aria-label="Pagination des résultats"
+        >
+          <button
+            type="button"
+            aria-disabled={currentPage === 0}
+            onClick={() => {
+              if (currentPage > 0) setPage(currentPage - 1);
+            }}
+          >
+            Précédent
+          </button>
+          <span className="muted small" role="status">
+            {start + 1}–{end} sur {matchCount}
+          </span>
+          <button
+            type="button"
+            aria-disabled={currentPage === lastPage}
+            onClick={() => {
+              if (currentPage < lastPage) setPage(currentPage + 1);
+            }}
+          >
+            Suivant
+          </button>
+        </nav>
+      )}
       {!loading &&
-        // Grouped by severity: a reader scanning a long list wants the errors
-        // first, and the level was otherwise only a small mark on each row.
-        (
-          [
-            ...["error", "warning", "note", "info"].map(
-              (level): [string, Finding[]] => [
-                level,
-                filtered.filter((f) => f.level === level),
-              ],
-            ),
-            [
-              "other",
-              filtered.filter(
-                (f) => !["error", "warning", "note", "info"].includes(f.level),
-              ),
-            ] as [string, Finding[]],
-          ] as [string, Finding[]][]
-        )
-          .filter(([, group]) => group.length > 0)
-          .map(([level, group]) => (
+        groups.map(({ level, findings: group, start: groupStart }) => {
+          const first = Math.max(0, start - groupStart);
+          const last = Math.min(group.length, end - groupStart);
+          if (first >= last) return null;
+          return (
             <div className="finding-group" key={level}>
               <h3 className="muted small">
-                {GROUP[level] ?? level} · {group.length}
+                {GROUP[level]} · {group.length}
               </h3>
-              {group.map((f, i) => (
+              {group.slice(first, last).map((f, i) => (
                 <button
                   className={`finding ${f.level}`}
-                  key={`${f.path}-${f.line}-${i}`}
+                  key={`${f.path}-${f.line}-${first + i}`}
                   disabled={!f.path}
                   title={f.path ? "Ouvrir dans l’éditeur" : "Aucun emplacement"}
                   onClick={() => open(f.path, f.line)}
@@ -173,8 +220,9 @@ export function Findings({
                 </button>
               ))}
             </div>
-          ))}
-      {!loading && !filtered.length && (
+          );
+        })}
+      {!loading && !matchCount && (
         <p className="muted">
           {findings.length
             ? "Aucun résultat ne correspond au filtre."
