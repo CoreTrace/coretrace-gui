@@ -554,9 +554,7 @@ async fn prepare(
 
         if before.as_deref().and_then(|path| managed_version(&root, path)).and_then(version_number)
             .is_some_and(|version| Some(version) >= version_number(&package.version)) {
-            if let Err(error) = verified {
-                return Err(error);
-            }
+            verified?;
             return Ok(None);
         }
         if let Some(problem) = prerequisite() {
