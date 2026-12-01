@@ -533,7 +533,7 @@ async fn prepare(
     }
     let _installing = Installing(installer);
     *installer.error.lock().map_err(|error| error.to_string())? = None;
-    let result = async {
+    let result: Result<Option<String>, String> = async {
         let (target, suffix) = target().ok_or("No compatible managed ctrace package for this system. Choose an installed ctrace in Settings.")?;
         let verified = if requested.is_some() {
             Ok(installer.candidate.lock().map_err(|error| error.to_string())?.clone())
