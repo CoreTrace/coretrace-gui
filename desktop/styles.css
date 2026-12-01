@@ -1131,6 +1131,9 @@ summary {
   height: var(--workspace-header-height);
   padding-block: 0;
 }
+.workspace-toolbar .conflict-action {
+  border-color: var(--accent);
+}
 .editor-toolbar > span {
   color: var(--muted);
   overflow: hidden;
@@ -1557,6 +1560,10 @@ dialog label {
 
 /* One section per open folder in the explorer, so a second folder does not hide
    the first. The folder being edited is the one whose name is not dimmed. */
+.explorer-root.active-root > .explorer-heading {
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 var(--accent);
+}
 .explorer-root + .explorer-root {
   margin-top: 4px;
   border-top: 1px solid var(--line);

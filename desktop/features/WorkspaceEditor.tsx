@@ -890,7 +890,10 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           {visible &&
             explorerOpen &&
             (workspaces?.length ? workspaces : [workspace]).map((w) => (
-              <section key={w.id} className="explorer-root">
+              <section
+                key={w.id}
+                className={`explorer-root${w.id === workspace.id ? " active-root" : ""}`}
+              >
                 <div className="explorer-heading">
                   <button
                     className="explorer-toggle"
@@ -965,6 +968,20 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
             >
               <FolderOpen size={16} />
             </button>
+            {tab?.conflict && (
+              <>
+                <span className="sr-only" role="alert">
+                  {msg("Le fichier a changé sur le disque. Votre brouillon est conservé.")}
+                </span>
+                <button
+                  type="button"
+                  className="conflict-action"
+                  onClick={() => startRecovery(tab.path)}
+                >
+                  {msg("Résoudre le conflit")}
+                </button>
+              </>
+            )}
             <div className="grow" />
             <button
               type="button"
@@ -1047,18 +1064,6 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           </div>
           {tab ? (
             <>
-              {tab.conflict && (
-                <div className="notice inline">
-                  <span>
-                    {msg(
-                      "Le fichier a changé sur le disque. Votre brouillon est conservé.",
-                    )}
-                  </span>
-                  <button onClick={() => startRecovery(tab.path)}>
-                    {msg("Résoudre le conflit")}
-                  </button>
-                </div>
-              )}
               <Editor
                 path={modelPath(tab.path)}
                 language={language(tab.path)}
