@@ -34,6 +34,7 @@ import type {
   Job,
   LocalResult,
   LocalRun,
+  Document,
   FindingSource,
   Page,
   Repository,
@@ -110,6 +111,7 @@ export default function App() {
       {
         path: string;
         line?: number;
+        verified?: Document;
         resolve: () => void;
         reject: (error: unknown) => void;
       }
@@ -195,7 +197,21 @@ export default function App() {
     setClone(name);
   };
   const [clone, setClone] = useState<string | null>(null);
-  const [selectedJob, setSelectedJob] = useState<Job | null>(null);
+  const cloudScope = JSON.stringify([
+    cloud.baseUrl,
+    cloud.me?.user_id,
+    cloud.me?.email,
+    cloud.org,
+  ]);
+  const activeCloudScope = useRef(cloudScope);
+  activeCloudScope.current = cloudScope;
+  const [selection, setSelection] = useState<{
+    scope: string;
+    job: Job;
+  } | null>(null);
+  const selectedJob = selection?.scope === cloudScope ? selection.job : null;
+  const setSelectedJob = (job: Job | null) =>
+    setSelection(job ? { scope: cloudScope, job } : null);
   const [draftRepo, setDraftRepo] = useState<Repository | null>(null);
   const [analyser, setAnalyser] = useState("");
   const [restoring, setRestoring] = useState(native);
@@ -297,12 +313,10 @@ export default function App() {
   const cloudPhase = cloudRun.phase.phase;
   const confirm = useConfirm();
   const quote = cloudRun.phase.phase === "quoted" ? cloudRun.phase : undefined;
-  const orgRef = useRef(cloud.org);
-  orgRef.current = cloud.org;
   useEffect(() => {
     setSelectedJob(null);
     setDraftRepo(null);
-  }, [cloud.org]);
+  }, [cloudScope]);
   const [endingSession, setEndingSession] = useState(false);
   const exitPending = useRef(false);
   const prepareExit = async (restart: boolean, finish: () => Promise<void>) => {
@@ -592,14 +606,22 @@ export default function App() {
       setLaunchError(errorMessage(e));
     }
   };
-  const openEditorPath = (id: string, path: string, line?: number) => {
+  const openEditorPath = (
+    id: string,
+    path: string,
+    line?: number,
+    verified?: Document,
+  ) => {
     const handle = editorHandles.current.get(id);
-    if (handle) return handle.open(path, line);
+    if (handle)
+      return verified
+        ? handle.open(path, line, verified)
+        : handle.open(path, line);
     return new Promise<void>((resolve, reject) => {
       pendingOpen.current
         .get(id)
         ?.reject(new Error("Une autre ouverture de fichier a été demandée."));
-      pendingOpen.current.set(id, { path, line, resolve, reject });
+      pendingOpen.current.set(id, { path, line, verified, resolve, reject });
       setVisited((old) => (old.has(id) ? old : new Set([...old, id])));
     });
   };
@@ -650,13 +672,16 @@ export default function App() {
               ...workspaces.filter((item) => item.id === from),
               ...workspaces.filter((item) => item.id !== from),
             ];
-      let destination: { workspace: Workspace; relative: string } | undefined;
+      let destination:
+        | { workspace: Workspace; relative: string; verified?: Document }
+        | undefined;
       let error: unknown;
       for (const candidate of candidates) {
         try {
           const relative = workspaceRelativePath(path, candidate.path);
+          let verified: Document | undefined;
           if (resolvedSource.kind === "revision") {
-            await desktop.verifyFindingSource(
+            verified = await desktop.verifyFindingSource(
               candidate.id,
               relative,
               resolvedSource.repository,
@@ -666,7 +691,7 @@ export default function App() {
           } else {
             await desktop.read(candidate.id, relative);
           }
-          destination = { workspace: candidate, relative };
+          destination = { workspace: candidate, relative, verified };
           break;
         } catch (e) {
           error = e;
@@ -682,7 +707,7 @@ export default function App() {
       }
       if (request !== findRequest.current || activeWorkspace.current !== from)
         return;
-      const { workspace: target, relative } = destination;
+      const { workspace: target, relative, verified } = destination;
       if (from && from !== target.id && !(await canSwitch())) return;
       if (request !== findRequest.current || activeWorkspace.current !== from)
         return;
@@ -695,7 +720,7 @@ export default function App() {
         );
       }
       reportScroll.current = mainContent.current?.scrollTop ?? 0;
-      await openEditorPath(target.id, relative, line);
+      await openEditorPath(target.id, relative, line, verified);
       if (request !== findRequest.current || activeWorkspace.current !== from)
         return;
       setWorkspace(target);
@@ -718,7 +743,7 @@ export default function App() {
     });
   };
   const selectJob = (job: Job | null) => {
-    if (orgRef.current !== cloud.org) return;
+    if (activeCloudScope.current !== cloudScope) return;
     setSelectedJob(job);
     setPage("analyses");
   };
@@ -971,14 +996,14 @@ export default function App() {
           )}
           <div hidden={page !== "analyses"}>
             <Analyses
-              key={cloud.org}
+              key={cloudScope}
               cloud={cloud}
               selected={selectedJob}
               select={selectJob}
               initialRepository={draftRepo}
               initialRef=""
               clearDraft={() => {
-                if (orgRef.current === cloud.org) setDraftRepo(null);
+                if (activeCloudScope.current === cloudScope) setDraftRepo(null);
               }}
               notify={setMessage}
               visible={page === "analyses"}
@@ -1076,6 +1101,7 @@ export default function App() {
                           folder.id,
                           pending.path,
                           pending.line,
+                          pending.verified,
                         ).then(pending.resolve, pending.reject);
                       }}
                       workspace={folder}

@@ -1,4 +1,10 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import {
   act,
   cleanup,
@@ -40,6 +46,7 @@ vi.mock("./features/WorkspaceEditor", () => ({
   WorkspaceEditor: forwardRef(function FakeEditor(
     props: {
       dirtyChanged: (dirty: boolean) => void;
+      onReady?: () => void;
       workspace: Workspace;
       restore?: { paths: string[]; active: string };
       onReady?: () => void;
@@ -47,6 +54,7 @@ vi.mock("./features/WorkspaceEditor", () => ({
     },
     ref: React.Ref<{ open: (path: string, line: number) => Promise<void> }>,
   ) {
+    useEffect(() => props.onReady?.(), []);
     const [modified, setModified] = useState(false);
     const draft = useRef(false);
     useEffect(() => props.onReady?.(), []);

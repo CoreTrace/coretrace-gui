@@ -7,11 +7,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useEffect, useRef } from "react";
+import { createRef, useEffect, useRef } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OnMount } from "@monaco-editor/react";
-import { WorkspaceEditor } from "./WorkspaceEditor";
+import { WorkspaceEditor, type EditorHandle } from "./WorkspaceEditor";
 import { ConfirmProvider } from "../components/Dialog";
 import { desktop } from "../bridge";
 import type { Document } from "../types";
@@ -575,4 +575,49 @@ it("offers folder analysis before a file is opened", async () => {
   );
   expect(run).toHaveBeenCalledWith(undefined);
   expect(desktop.read).not.toHaveBeenCalled();
+});
+
+it("opens verified bytes and keeps the editor on its current report when a tab revision is stale", async () => {
+  const ref = createRef<EditorHandle>();
+  render(
+    <ConfirmProvider>
+      <WorkspaceEditor
+        busy={false}
+        ref={ref}
+        workspace={{ id: "workspace-1", name: "project", path: "C:/project" }}
+        dirtyChanged={vi.fn()}
+        run={vi.fn()}
+        notify={vi.fn()}
+      />
+    </ConfirmProvider>,
+  );
+  await act(() => ref.current!.open("main.ts"));
+  const stale = ref.current!.open("main.ts", undefined, {
+    content: "revision from Git",
+    revision: "git-revision",
+  });
+  await expect(stale).rejects.toThrow("une autre révision");
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: "Editor buffer",
+      }) as HTMLTextAreaElement
+    ).value,
+  ).toBe("original");
+
+  vi.mocked(desktop.read).mockClear();
+  await act(() =>
+    ref.current!.open("verified.ts", undefined, {
+      content: "verified content",
+      revision: "verified-revision",
+    }),
+  );
+  expect(desktop.read).not.toHaveBeenCalled();
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: "Editor buffer",
+      }) as HTMLTextAreaElement
+    ).value,
+  ).toBe("verified content");
 });

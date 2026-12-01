@@ -39,7 +39,7 @@ interface Tab extends Document {
   conflict?: boolean;
 }
 export interface EditorHandle {
-  open: (path: string, line?: number) => Promise<void>;
+  open: (path: string, line?: number, verified?: Document) => Promise<void>;
   hasDrafts: (path?: string) => boolean;
   saveDrafts: (path?: string) => Promise<void>;
 }
@@ -359,6 +359,8 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     ref,
   ) {
     const [tabs, setTabs] = useState<Tab[]>([]);
+    const currentTabs = useRef(tabs);
+    currentTabs.current = tabs;
     const dirtyPaths = useRef(new Set<string>());
     const savedVersions = useRef(new Map<string, number>());
     const paths = tabs.map((tab) => tab.path);
@@ -545,16 +547,43 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       instance.focus();
       pendingLine.current = null;
     };
-    const openFile = async (path: string, line?: number) => {
+    const openFile = async (
+      path: string,
+      line?: number,
+      verified?: Document,
+    ) => {
       // Native resolution is authoritative; never accept a report's absolute URI as a workspace path.
-      if (!tabs.some((t) => t.path === path)) {
-        const doc = await desktop.read(workspace.id, path);
+      const tab = currentTabs.current.find((entry) => entry.path === path);
+      if (verified) {
+        const content = getModel(path)?.getValue() ?? tab?.content;
+        if (
+          dirtyPaths.current.has(path) ||
+          (tab && tab.revision !== verified.revision) ||
+          (content !== undefined &&
+            content.replace(/\r\n/g, "\n") !==
+              verified.content.replace(/\r\n/g, "\n"))
+        ) {
+          throw new Error(
+            "L’onglet affiche une autre révision. Fermez ou rechargez le fichier, puis réessayez.",
+          );
+        }
+      }
+      if (!tab) {
+        const doc = verified ?? (await desktop.read(workspace.id, path));
         if (!alive.current) return;
-        setTabs((previous) =>
-          previous.some((t) => t.path === path)
-            ? previous
-            : [...previous, { ...doc, path, dirty: false }],
-        );
+        setTabs((previous) => {
+          if (!previous.some((entry) => entry.path === path)) {
+            return [...previous, { ...doc, path, dirty: false }];
+          }
+          // Restoration may have queued the tab without rendering it yet.
+          return verified
+            ? previous.map((entry) =>
+                entry.path === path && !entry.dirty
+                  ? { ...entry, ...verified, conflict: false }
+                  : entry,
+              )
+            : previous;
+        });
       }
       setActive(path);
       if (line) {
@@ -606,9 +635,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     useEffect(() => {
       if (!restoringTabs) callbacks.current.tabsChanged?.(paths, active);
     }, [pathSignature, active, restoringTabs]);
-    const open = async (path: string, line?: number) => {
+    const open = async (path: string, line?: number, verified?: Document) => {
       if (restoreInFlight.current) await restoreInFlight.current;
-      await openFile(path, line);
+      await openFile(path, line, verified);
     };
     useEffect(() => {
       if (visible && pendingLine.current) {

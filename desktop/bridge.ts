@@ -102,7 +102,7 @@ export const desktop = {
     host: string,
     commit: string,
   ) =>
-    call<void>("verify_finding_source", {
+    call<Document>("verify_finding_source", {
       workspaceId,
       path,
       repository,

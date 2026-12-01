@@ -257,7 +257,7 @@ pub async fn verify_finding_source(
     repository: String,
     host: String,
     commit: String,
-) -> Result<(), String> {
+) -> Result<Document, String> {
     let folder = root(&state, &workspace_id)?;
     verify_revision(&folder, &path, &repository, &host, &commit).await
 }
@@ -268,7 +268,7 @@ async fn verify_revision(
     repository: &str,
     host: &str,
     commit: &str,
-) -> Result<(), String> {
+) -> Result<Document, String> {
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("La plateforme n’a pas indiqué le commit analysé.".into());
     }
@@ -312,7 +312,7 @@ async fn verify_revision(
     if document.content.replace("\r\n", "\n") != content.replace("\r\n", "\n") {
         return Err("Le fichier local diffère de la version analysée.".into());
     }
-    Ok(())
+    Ok(document)
 }
 
 #[tauri::command]
