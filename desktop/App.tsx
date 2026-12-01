@@ -14,7 +14,6 @@ import {
   Plus,
   RefreshCw,
   Settings2,
-  ShieldCheck,
   X,
 } from "lucide-react";
 import { desktop, errorMessage, native, type AnalyserStatus } from "./bridge";
@@ -462,30 +461,31 @@ export default function App() {
     setSelectedJob(null);
     setPage("analyses");
   };
+  const sidebarToggleLabel = collapsed ? "Déployer le menu" : "Réduire le menu";
   return (
     <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-icon">
-            <ShieldCheck size={23} />
-          </div>
           <span>
             CoreTrace<span className="brand-caption">DESKTOP</span>
           </span>
           <button
             className="icon collapse-button"
-            onClick={() => setCollapsed(!collapsed)}
-            aria-label={collapsed ? "Déployer le menu" : "Réduire le menu"}
+            onClick={() => setCollapsed((previous) => !previous)}
+            aria-expanded={!collapsed}
+            aria-label={sidebarToggleLabel}
+            title={sidebarToggleLabel}
           >
             {collapsed ? (
-              <PanelLeftOpen size={16} />
+              <PanelLeftOpen size={18} />
             ) : (
-              <PanelLeftClose size={16} />
+              <PanelLeftClose size={18} />
             )}
           </button>
         </div>
         <button
           className="new-analysis"
+          aria-label="Nouvelle analyse"
           disabled={analysisBusy}
           onClick={() => void newAnalysis()}
         >
