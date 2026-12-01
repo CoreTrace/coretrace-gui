@@ -1,9 +1,10 @@
 use crate::cloud::{Cloud, Session};
 use crate::pack::{pack, Packed};
 use crate::workspace::{root, WorkspaceState};
+use chrono::{DateTime, Utc};
 use reqwest::Method;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -28,7 +29,12 @@ pub enum Phase {
     Quoted {
         job: String,
         ctu: i64,
-        deadline: String,
+        org: String,
+        deadline: Option<DateTime<Utc>>,
+    },
+    Expired {
+        job: String,
+        org: String,
     },
     Running {
         job: String,
@@ -52,7 +58,6 @@ pub struct RunState {
     confirmed: AtomicBool,
     phase: Mutex<Option<Phase>>,
     archive: Mutex<Option<tempfile::TempDir>>,
-    job: Mutex<Option<String>>,
 }
 
 /// Clears the run when it ends, however it ends: the flag, the cancellation,
@@ -62,15 +67,24 @@ pub struct Running<'a>(&'a RunState);
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        self.0.running.store(false, Ordering::Release);
         self.0.cancel.store(false, Ordering::Release);
         *self.0.archive.lock().unwrap() = None;
+        self.0.running.store(false, Ordering::Release);
     }
 }
 
 impl RunState {
     pub fn phase(&self) -> Phase {
-        self.phase.lock().unwrap().clone().unwrap_or(Phase::Idle)
+        let phase = self.phase.lock().unwrap().clone().unwrap_or(Phase::Idle);
+        match phase {
+            Phase::Quoted {
+                job,
+                org,
+                deadline: Some(deadline),
+                ..
+            } if deadline <= Utc::now() => Phase::Expired { job, org },
+            phase => phase,
+        }
     }
 
     fn set(&self, phase: Phase) {
@@ -79,13 +93,21 @@ impl RunState {
 
     /// Takes the run, or says why it cannot. The words match the ones a local
     /// analysis uses, because to the reader it is the same refusal.
-    pub fn begin(&self) -> Result<Running<'_>, String> {
+    fn acquire(&self) -> Result<(), String> {
         self.running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "An analysis is already running".to_string())?;
+            .map(|_| ())
+            .map_err(|_| "An analysis is already running".to_string())
+    }
+
+    pub fn begin(&self) -> Result<Running<'_>, String> {
+        self.acquire()?;
+        if matches!(self.phase(), Phase::Quoted { .. }) {
+            self.running.store(false, Ordering::Release);
+            return Err("An analysis is already running".into());
+        }
         self.cancel.store(false, Ordering::Release);
         self.confirmed.store(false, Ordering::Release);
-        *self.job.lock().unwrap() = None;
         Ok(Running(self))
     }
 
@@ -101,10 +123,6 @@ impl RunState {
     /// have moved.
     fn spent(&self) -> bool {
         self.confirmed.load(Ordering::Acquire)
-    }
-
-    pub fn job(&self) -> Option<String> {
-        self.job.lock().unwrap().clone()
     }
 
     #[cfg(test)]
@@ -304,7 +322,6 @@ async fn run_until_quote(
         .as_str()
         .ok_or("The platform created no job")?
         .to_owned();
-    *state.job.lock().unwrap() = Some(id.clone());
 
     // The job is created before it is priced: the meter runs, then the job
     // parks at awaiting_confirmation carrying its quote. Reading the cost off
@@ -319,14 +336,10 @@ async fn run_until_quote(
             .await?;
         match job["status"].as_str().unwrap_or_default() {
             "awaiting_confirmation" => {
-                state.set(Phase::Quoted {
-                    job: id,
-                    ctu: job["reserved_ctu"].as_i64().unwrap_or(0),
-                    deadline: job["confirm_deadline"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                });
+                if state.cancelled() {
+                    return Err("Cancelled".into());
+                }
+                state.set(parse_quote(&job, id, org)?);
                 return Ok(());
             }
             "rejected" => {
@@ -345,25 +358,82 @@ async fn run_until_quote(
     Err("The platform has not priced this analysis yet.".into())
 }
 
+fn parse_quote(job: &Value, id: String, org: &str) -> Result<Phase, String> {
+    let ctu = job["reserved_ctu"]
+        .as_i64()
+        // The frontend must be able to display the exact amount as a JS number.
+        .filter(|ctu| (0..=9_007_199_254_740_991).contains(ctu))
+        .ok_or("La plateforme n’a pas fourni un montant CTU valide. Relancez l’analyse pour obtenir un nouveau devis.")?;
+    let mut deadline = None;
+    for field in ["confirm_deadline", "quote_expires_at"] {
+        if let Some(value) = job.get(field).filter(|value| !value.is_null()) {
+            let time = value
+                .as_str()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .map(|value| value.with_timezone(&Utc))
+                .ok_or("La plateforme a fourni une échéance de devis invalide. Relancez l’analyse pour obtenir un nouveau devis.")?;
+            deadline = Some(deadline.map_or(time, |current: DateTime<Utc>| current.min(time)));
+        }
+    }
+    Ok(Phase::Quoted {
+        job: id,
+        ctu,
+        org: org.to_owned(),
+        deadline,
+    })
+}
+
 /// Approves the quote and follows the job to its conclusion. This is the call
 /// that spends CTU; nothing before it does.
 pub(crate) async fn confirm(
     state: &RunState,
     session: &mut Session,
-    org: &str,
+    reviewed_job: &str,
 ) -> Result<(), String> {
-    let id = state.job().ok_or("No run is waiting for approval")?;
-    session
+    state.acquire()?;
+    let _running = Running(state);
+    let (id, org) = match state.phase() {
+        Phase::Quoted { job, org, .. } if job == reviewed_job => (job, org),
+        Phase::Expired { .. } => return Err("Le devis a expiré. Relancez l’analyse.".into()),
+        _ => return Err("Ce devis n’est plus disponible.".into()),
+    };
+    if state.cancelled() {
+        return Err("Cancelled".into());
+    }
+    state.set(Phase::Running { job: id.clone() });
+    if let Err(reason) = session
         .request(
             Method::POST,
             &format!("/jobs/{id}/confirm"),
-            Some(org),
+            Some(&org),
             None,
         )
-        .await?;
+        .await
+    {
+        state.set(Phase::Failed {
+            reason: reason.clone(),
+        });
+        return Err(reason);
+    }
     state.confirmed.store(true, Ordering::Release);
-    state.set(Phase::Running { job: id.clone() });
 
+    let outcome = follow_confirmed_job(state, session, &org, id).await;
+    if let Err(reason) = &outcome {
+        if matches!(state.phase(), Phase::Running { .. }) {
+            state.set(Phase::Failed {
+                reason: reason.clone(),
+            });
+        }
+    }
+    outcome
+}
+
+async fn follow_confirmed_job(
+    state: &RunState,
+    session: &mut Session,
+    org: &str,
+    id: String,
+) -> Result<(), String> {
     for _ in 0..900 {
         if state.cancelled() {
             let _ = session
@@ -399,9 +469,11 @@ pub async fn cloud_run_start(
     tools: Vec<String>,
 ) -> Result<(), String> {
     let folder = root(&workspace, &workspace_id)?;
-    let _running = run.begin()?;
+    let running = run.begin()?;
     let mut session = cloud.0.lock().await;
-    start(&run, &mut session, folder, &org, tools).await
+    let outcome = start(&run, &mut session, folder, &org, tools).await;
+    drop(running);
+    outcome
 }
 
 #[tauri::command]
@@ -413,18 +485,10 @@ pub fn cloud_run_status(run: tauri::State<'_, RunState>) -> Phase {
 pub async fn cloud_run_confirm(
     cloud: tauri::State<'_, Cloud>,
     run: tauri::State<'_, RunState>,
-    org: String,
+    job: String,
 ) -> Result<(), String> {
     let mut session = cloud.0.lock().await;
-    let outcome = confirm(&run, &mut session, &org).await;
-    if let Err(reason) = &outcome {
-        if reason != "Cancelled" {
-            run.set(Phase::Failed {
-                reason: reason.clone(),
-            });
-        }
-    }
-    outcome
+    confirm(&run, &mut session, &job).await
 }
 
 /// Refuses a quote. While the run is packing, uploading or executing, a loop
@@ -434,11 +498,21 @@ pub async fn cloud_run_confirm(
 pub(crate) async fn refuse(
     state: &RunState,
     session: &mut Session,
-    org: &str,
+    reviewed_job: &str,
 ) -> Result<(), String> {
-    let id = state.job().ok_or("No run is waiting for approval")?;
+    let Phase::Quoted { job, org, .. } = state.phase() else {
+        return Ok(());
+    };
+    if job != reviewed_job {
+        return Ok(());
+    }
     session
-        .request(Method::POST, &format!("/jobs/{id}/cancel"), Some(org), None)
+        .request(
+            Method::POST,
+            &format!("/jobs/{job}/cancel"),
+            Some(&org),
+            None,
+        )
         .await?;
     state.set(Phase::Cancelled { spent: false });
     Ok(())
@@ -448,14 +522,13 @@ pub(crate) async fn refuse(
 pub async fn cloud_run_cancel(
     cloud: tauri::State<'_, Cloud>,
     run: tauri::State<'_, RunState>,
-    org: Option<String>,
+    job: Option<String>,
 ) -> Result<(), String> {
-    run.request_cancel();
-    if let Phase::Quoted { .. } = run.phase() {
-        let org = org.ok_or("Choose an organisation")?;
+    if let Some(job) = job {
         let mut session = cloud.0.lock().await;
-        refuse(&run, &mut session, &org).await?;
+        return refuse(&run, &mut session, &job).await;
     }
+    run.request_cancel();
     Ok(())
 }
 
@@ -694,7 +767,7 @@ mod tests {
             .unwrap();
         assert!(matches!(state.phase(), Phase::Quoted { .. }));
 
-        refuse(&state, &mut stub.session(), "alpha").await.unwrap();
+        refuse(&state, &mut stub.session(), "job-1").await.unwrap();
 
         assert!(
             matches!(state.phase(), Phase::Cancelled { spent: false }),
@@ -738,6 +811,69 @@ mod tests {
             }
             other => panic!("phase = {other:?}"),
         }
+    }
+
+    #[test]
+    fn only_a_valid_explicit_amount_can_be_quoted() {
+        for quote in [
+            json!({}),
+            json!({"reserved_ctu": null}),
+            json!({"reserved_ctu": "0"}),
+            json!({"reserved_ctu": -1}),
+            json!({"reserved_ctu": 1.5}),
+            json!({"reserved_ctu": 9_007_199_254_740_993_i64}),
+        ] {
+            assert!(
+                parse_quote(&quote, "job-1".into(), "alpha").is_err(),
+                "{quote}"
+            );
+        }
+        let zero = parse_quote(
+            &json!({"reserved_ctu": 0, "confirm_deadline": null}),
+            "job-1".into(),
+            "alpha",
+        );
+        assert!(matches!(
+            zero,
+            Ok(Phase::Quoted {
+                ctu: 0,
+                deadline: None,
+                ..
+            })
+        ));
+        assert!(parse_quote(
+            &json!({"reserved_ctu": 0, "confirm_deadline": "tomorrow"}),
+            "job-1".into(),
+            "alpha",
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn confirmation_cannot_send_a_stale_or_expired_quote() {
+        let stub = stub_platform(vec![]);
+        let state = RunState::default();
+        let quote = |job| parse_quote(&job, "job-1".into(), "alpha").unwrap();
+        state.set(quote(json!({"reserved_ctu": 300})));
+        let mut session = stub.session();
+        assert!(confirm(&state, &mut session, "old-job").await.is_err());
+        assert!(matches!(state.phase(), Phase::Quoted { .. }));
+
+        state.set(quote(json!({
+            "reserved_ctu": 300,
+            "confirm_deadline": "2099-01-01T00:00:00Z",
+            "quote_expires_at": "2000-01-01T00:00:00Z",
+        })));
+        assert_eq!(
+            state.phase(),
+            Phase::Expired {
+                job: "job-1".into(),
+                org: "alpha".into(),
+            }
+        );
+        assert!(confirm(&state, &mut session, "job-1").await.is_err());
+        assert!(state.begin().is_ok(), "an expired quote permits a new run");
+        assert!(stub.seen().is_empty());
     }
 
     #[tokio::test]
@@ -794,8 +930,15 @@ mod tests {
             ),
         ]);
         let state = RunState::default();
-        *state.job.lock().unwrap() = Some("job-1".into());
-        confirm(&state, &mut stub.session(), "alpha").await.unwrap();
+        state.set(
+            parse_quote(
+                &serde_json::from_str(QUOTED_JOB).unwrap(),
+                "job-1".into(),
+                "alpha",
+            )
+            .unwrap(),
+        );
+        confirm(&state, &mut stub.session(), "job-1").await.unwrap();
         assert_eq!(
             state.phase(),
             Phase::Done {

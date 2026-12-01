@@ -20,7 +20,7 @@ import { desktop, errorMessage, native, type AnalyserStatus } from "./bridge";
 import { Dialog, useConfirm } from "./components/Dialog";
 import { isLocalSource } from "./launch";
 import { AnalysisLaunch, type LaunchTarget } from "./features/AnalysisLaunch";
-import { describe, running, useCloudRun } from "./useCloudRun";
+import { describe, quoteDetails, running, useCloudRun } from "./useCloudRun";
 import { Login } from "./components/Login";
 import { Dashboard } from "./features/Dashboard";
 import { Repositories } from "./features/Repositories";
@@ -219,6 +219,7 @@ export default function App() {
   });
   const editor = useRef<EditorHandle>(null);
   const confirm = useConfirm();
+  const quote = cloudRun.phase.phase === "quoted" ? cloudRun.phase : undefined;
   const orgRef = useRef(cloud.org);
   orgRef.current = cloud.org;
   useEffect(() => {
@@ -816,7 +817,7 @@ export default function App() {
                 <button
                   className="text-button"
                   disabled={cloudRun.busy}
-                  onClick={() => void cloudRun.cancel(cloud.org)}
+                  onClick={() => void cloudRun.cancel()}
                 >
                   Annuler
                 </button>
@@ -851,30 +852,29 @@ export default function App() {
       </div>
       {/* A quote is a decision, not news: nothing is spent until it is taken,
           so it is offered wherever the reader happens to be. */}
-      {cloudRun.phase.phase === "quoted" &&
-        (page !== "analyses" || selectedJob) && (
-          <div className="toast decision" role="alert">
-            <span>
-              <strong>
-                {cloudRun.phase.ctu.toLocaleString("fr-FR")} CTU seront débités
-              </strong>
-              <small>Rien n’a encore été débité pour cette analyse.</small>
-            </span>
-            <button
-              className="primary"
-              disabled={cloudRun.busy}
-              onClick={() => void cloudRun.approve(cloud.org)}
-            >
-              Lancer l’analyse
-            </button>
-            <button
-              disabled={cloudRun.busy}
-              onClick={() => void cloudRun.cancel(cloud.org)}
-            >
-              Refuser
-            </button>
-          </div>
-        )}
+      {quote && (page !== "analyses" || selectedJob) && (
+        <div className="toast decision" role="alert">
+          <span>
+            <strong>
+              {quote.ctu.toLocaleString("fr-FR")} CTU seront débités
+            </strong>
+            <small>{quoteDetails(quote)}</small>
+          </span>
+          <button
+            className="primary"
+            disabled={cloudRun.busy}
+            onClick={() => void cloudRun.approve(quote.job)}
+          >
+            Lancer l’analyse
+          </button>
+          <button
+            disabled={cloudRun.busy}
+            onClick={() => void cloudRun.cancel(quote.job)}
+          >
+            Refuser
+          </button>
+        </div>
+      )}
       {finishedJob &&
         visibleCloudTarget &&
         (page !== "analyses" || selectedJob) && (

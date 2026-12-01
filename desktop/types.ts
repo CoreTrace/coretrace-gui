@@ -88,7 +88,14 @@ export type CloudPhase =
   | { phase: "uploading"; files: number; total: number }
   | { phase: "verifying" }
   | { phase: "quoting" }
-  | { phase: "quoted"; job: string; ctu: number; deadline: string }
+  | {
+      phase: "quoted";
+      job: string;
+      ctu: number;
+      org: string;
+      deadline: string | null;
+    }
+  | { phase: "expired"; job: string; org: string }
   | { phase: "running"; job: string }
   | { phase: "done"; job: string }
   | { phase: "failed"; reason: string }

@@ -1,5 +1,6 @@
 import { forwardRef, useImperativeHandle } from "react";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -73,6 +74,7 @@ vi.mock("./bridge", () => ({
     status: vi.fn(),
     restoreSession: vi.fn(),
     cloudRunStatus: vi.fn(),
+    confirmCloudRun: vi.fn(),
     chooseWorkspace: vi.fn(),
     closeWorkspace: vi.fn(),
     cancelLocal: vi.fn(),
@@ -377,4 +379,43 @@ it("keeps the launch dialog and stops the run when saving fails", async () => {
     await within(dialog).findByText("Conflit d’enregistrement"),
   ).toBeDefined();
   expect(desktop.analyseLocalFolder).not.toHaveBeenCalled();
+});
+
+it("shows the reviewed quote in the global toast and dismisses its expiry notice", async () => {
+  const expiry = Date.now() + 60_000;
+  vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
+    phase: "quoted",
+    org: "quote-org",
+    job: "job-42",
+    ctu: 0,
+    deadline: new Date(expiry).toISOString(),
+  });
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  expect(
+    (await screen.findByText(/0 CTU seront débités/)).textContent,
+  ).toBeDefined();
+  expect(
+    screen.getByText(/Organisation : quote-org.*Valable jusqu’au/),
+  ).toBeDefined();
+  const now = vi.spyOn(Date, "now").mockReturnValue(expiry);
+  try {
+    await act(() => window.dispatchEvent(new Event("focus")));
+  } finally {
+    now.mockRestore();
+  }
+  vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
+    phase: "expired",
+    org: "quote-org",
+    job: "job-42",
+  });
+  const expired = await screen.findByText(/Le devis pour quote-org a expiré/);
+  expect(screen.queryByText(/0 CTU seront débités/)).toBeNull();
+  expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Fermer le message" }));
+  expect(expired.isConnected).toBe(false);
 });

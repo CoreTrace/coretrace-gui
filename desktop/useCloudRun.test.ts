@@ -208,9 +208,15 @@ suite("describe", () => {
   it("says nothing when nothing is happening", () => {
     expect(describe({ phase: "idle" }, 0)).toBeNull();
     expect(describe({ phase: "done", job: "j" }, 0)).toBeNull();
-    expect(running({ phase: "quoted", job: "j", ctu: 1, deadline: "" })).toBe(
-      false,
-    );
+    expect(
+      running({
+        phase: "quoted",
+        job: "j",
+        ctu: 1,
+        org: "alpha",
+        deadline: null,
+      }),
+    ).toBe(false);
     expect(elapsed(0)).toBe("0 s");
   });
 });

@@ -3,6 +3,8 @@ import {
   type CloudRunModel,
   describe,
   elapsed,
+  quoteDetails,
+  quoteExpiredMessage,
   running as active,
 } from "../useCloudRun";
 
@@ -45,7 +47,8 @@ export function CloudRun({
 }) {
   const { phase, seconds, busy } = run;
   const startRun = () => void run.start(workspace, org);
-  const stop = () => void run.cancel(org);
+  const stop = () =>
+    void run.cancel(phase.phase === "quoted" ? phase.job : undefined);
 
   // Nothing has happened and this panel cannot start anything: showing an
   // empty box headed "Analyser dans le cloud" only competes with the button
@@ -62,7 +65,7 @@ export function CloudRun({
         </p>
       )}
 
-      {showStart && phase.phase === "idle" && (
+      {showStart && (phase.phase === "idle" || phase.phase === "expired") && (
         <button
           className="primary"
           disabled={busy || !org}
@@ -82,15 +85,20 @@ export function CloudRun({
       {phase.phase === "quoted" && (
         <p role="status">
           <Cloud size={14} /> {phase.ctu.toLocaleString("fr-FR")} CTU pour cette
-          analyse. Rien n’a encore été débité.
+          analyse. Rien n’a encore été débité.{" "}
+          <span>{quoteDetails(phase)}</span>
           <button
             className="primary"
             disabled={busy}
-            onClick={() => void run.approve(org)}
+            onClick={() => void run.approve(phase.job)}
           >
             Confirmer le devis
           </button>
         </p>
+      )}
+
+      {phase.phase === "expired" && (
+        <p role="status">{quoteExpiredMessage(phase.org)}</p>
       )}
 
       {phase.phase === "running" && (
@@ -133,9 +141,9 @@ export function CloudRun({
       )}
 
       {(active(phase) || phase.phase === "quoted") && (
-        <button onClick={() => void stop()}>
+        <button disabled={phase.phase === "quoted" && busy} onClick={stop}>
           <XCircle size={15} />
-          Annuler
+          {phase.phase === "quoted" ? "Refuser" : "Annuler"}
         </button>
       )}
     </section>

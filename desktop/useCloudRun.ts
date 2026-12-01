@@ -23,8 +23,8 @@ export type CloudRunModel = {
   /** Each resolves to whether the platform accepted the action; the reason
       for a refusal has already been shown. */
   start: (workspace: string, org: string) => Promise<boolean>;
-  approve: (org: string) => Promise<boolean>;
-  cancel: (org?: string) => Promise<boolean>;
+  approve: (job: string) => Promise<boolean>;
+  cancel: (job?: string) => Promise<boolean>;
 };
 
 /**
@@ -142,6 +142,43 @@ export function useCloudRun({
     }
   }, [phase]);
 
+  const quoteJob = phase.phase === "quoted" ? phase.job : null;
+  const quoteOrg = phase.phase === "quoted" ? phase.org : null;
+  const deadline = phase.phase === "quoted" ? phase.deadline : null;
+  useEffect(() => {
+    if (!quoteJob || quoteOrg === null || !deadline) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      clearTimeout(timer);
+      const remaining = Date.parse(deadline) - Date.now();
+      if (remaining <= 0) {
+        setPhase((current) =>
+          current.phase === "quoted" && current.job === quoteJob
+            ? { phase: "expired", job: quoteJob, org: quoteOrg }
+            : current,
+        );
+      } else {
+        timer = setTimeout(check, Math.min(remaining, 2_147_483_647));
+      }
+    };
+    check();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [quoteJob, quoteOrg, deadline]);
+
+  const lastExpiredJob = useRef<string>(null);
+  useEffect(() => {
+    if (phase.phase === "expired" && lastExpiredJob.current !== phase.job) {
+      lastExpiredJob.current = phase.job;
+      notify(quoteExpiredMessage(phase.org));
+    }
+  }, [phase, notify]);
+
   const guard = useCallback(
     async (action: () => Promise<void>) => {
       setPending((count) => count + 1);
@@ -168,9 +205,24 @@ export function useCloudRun({
     busy,
     start: (workspace, org) =>
       guard(() => desktop.startCloudRun(workspace, org)),
-    approve: (org) => guard(() => desktop.confirmCloudRun(org)),
-    cancel: (org) => guard(() => desktop.cancelCloudRun(org)),
+    approve: (job) => guard(() => desktop.confirmCloudRun(job)),
+    cancel: (job) => guard(() => desktop.cancelCloudRun(job)),
   };
+}
+
+export function quoteDetails({
+  org,
+  deadline,
+}: Extract<CloudPhase, { phase: "quoted" }>): string {
+  return `Organisation : ${org} · ${
+    deadline
+      ? `Valable jusqu’au ${new Date(deadline).toLocaleString("fr-FR")}`
+      : "Échéance non communiquée"
+  }`;
+}
+
+export function quoteExpiredMessage(org: string): string {
+  return `Le devis pour ${org} a expiré. Relancez l’analyse pour obtenir un nouveau devis.`;
 }
 
 function megabytes(bytes: number): string {
