@@ -1,0 +1,15 @@
+import { parseFindings } from "./model";
+import type { ParseRequest, ParseResponse } from "./reportParser";
+
+self.onmessage = ({ data }: MessageEvent<ParseRequest>) => {
+  const { id, text, tool, origin } = data;
+  try {
+    const findings = parseFindings(text, tool, origin);
+    self.postMessage({ id, findings } satisfies ParseResponse);
+  } catch (e) {
+    self.postMessage({
+      id,
+      error: e instanceof Error ? e.message : String(e),
+    } satisfies ParseResponse);
+  }
+};

@@ -17,7 +17,6 @@ import {
   duration,
   number,
   outcome,
-  parseFindings,
   terminal,
   typicalSeconds,
 } from "../model";
@@ -34,6 +33,7 @@ import type {
 } from "../types";
 import { JobRows } from "./Dashboard";
 import { ReportCache } from "../reportCache";
+import { ReportParser } from "../reportParser";
 import { ReportDialog } from "./ReportDialog";
 
 /** The first line of a tool's output that looks like the reason it stopped. */
@@ -362,12 +362,14 @@ function JobDetail({
   const [reports, setReports] = useState<Record<string, RunReport>>({});
   const inFlight = useRef(new Set<string>());
   const mounted = useRef(false);
+  const parser = useMemo(() => new ReportParser(), []);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      parser.reset();
     };
-  }, []);
+  }, [parser]);
   const [pollError, setPollError] = useState("");
   const confirm = useConfirm();
   useEffect(() => {
@@ -420,7 +422,9 @@ function JobDetail({
         return;
       }
       try {
-        const findings = parseFindings(result.text, run.tool, "cloud");
+        if (!mounted.current) return;
+        const findings = await parser.parse(result.text, run.tool, "cloud");
+        if (!mounted.current) return;
         cache.put(key, findings, result.text);
         changeReport(run.id, { kind: "valid", findings });
       } catch (e) {
@@ -708,6 +712,7 @@ export function Analyses({
   const [lookingUp, setLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState("");
   const account = cloud.me?.user_id;
+  const reportScope = JSON.stringify([cloud.baseUrl, account, cloud.org]);
   const cache = useMemo(
     () => new ReportCache(account ? undefined : 0),
     [account, cloud.org, cloud.baseUrl],
@@ -740,19 +745,37 @@ export function Analyses({
     }
     return view;
   };
-  const localReport = useMemo(() => {
-    try {
-      return {
-        findings:
-          visible && local?.report
-            ? parseFindings(local.report, undefined, "local")
-            : [],
-        error: "",
-      };
-    } catch (e) {
-      return { findings: [], error: errorMessage(e) };
-    }
-  }, [local, visible]);
+  const [parsedLocal, setParsedLocal] = useState<{
+    runId: string;
+    findings: Finding[];
+    error: string;
+  } | null>(null);
+  const localText = local?.report;
+  const localId = local?.runId;
+  useEffect(() => {
+    setParsedLocal(null);
+    if (!visible || !localText || !localId) return;
+    let active = true;
+    const parser = new ReportParser();
+    void parser.parse(localText, undefined, "local").then(
+      (findings) => {
+        if (active) setParsedLocal({ runId: localId, findings, error: "" });
+      },
+      (e) => {
+        if (active)
+          setParsedLocal({
+            runId: localId,
+            findings: [],
+            error: errorMessage(e),
+          });
+      },
+    );
+    return () => {
+      active = false;
+      parser.reset();
+    };
+  }, [visible, localId, localText]);
+  const localReport = parsedLocal?.runId === localId ? parsedLocal : null;
   useEffect(() => {
     if (initialRepository) {
       setRepositoryId(initialRepository.id);
@@ -816,10 +839,10 @@ export function Analyses({
       {selected ? (
         visible && (
           <JobDetail
-            key={`${cloud.org}/${selected.id}`}
+            key={`${reportScope}/${selected.id}`}
             initial={selected}
             cache={cache}
-            view={viewFor(`cloud/${selected.id}`)}
+            view={viewFor(`${reportScope}/${selected.id}`)}
             restoreFocus={restoreFocus}
             uploadedSource={uploadedSource}
             cloud={cloud}
@@ -1000,7 +1023,7 @@ export function Analyses({
                 >
                   {local.cancelled
                     ? "Annulée"
-                    : localReport.error || !local.report
+                    : localReport?.error || !local.report
                       ? "Rapport indisponible"
                       : local.warnings?.length
                         ? "Terminée avec avertissements"
@@ -1074,12 +1097,13 @@ export function Analyses({
                   {warning}
                 </p>
               ))}
-              {local.report && !localReport.error ? (
+              {local.report && !localReport?.error ? (
                 <Findings
                   key={local.runId}
                   view={viewFor(`local/${local.runId}`)}
                   restoreFocus={restoreFocus}
-                  findings={localReport.findings}
+                  findings={localReport?.findings ?? []}
+                  loading={!localReport}
                   open={(path, line) =>
                     openFinding(
                       path,
@@ -1110,9 +1134,9 @@ export function Analyses({
                     "Vérifiez le programme ctrace et la base de compilation dans les paramètres."}
                 </p>
               )}
-              {localReport.error && (
+              {localReport?.error && (
                 <p className="error" role="alert">
-                  {localReport.error}
+                  {localReport?.error}
                 </p>
               )}
               {!local.historical && (
