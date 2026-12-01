@@ -1,6 +1,7 @@
 import en from "./locales/en.json";
 import es from "./locales/es.json";
 import ja from "./locales/ja.json";
+import analyser from "./locales/managed-analyser.json";
 
 export const LANGUAGES = {
   en: "English",
@@ -10,10 +11,10 @@ export const LANGUAGES = {
 } as const;
 export type Language = keyof typeof LANGUAGES;
 const catalogs: Record<Language, Readonly<Record<string, string>>> = {
-  en,
-  es,
+  en: { ...en, ...analyser.en },
+  es: { ...es, ...analyser.es },
   fr: {},
-  ja,
+  ja: { ...ja, ...analyser.ja },
 };
 const storageKey = "coretrace.language";
 const supported = (tag: string | null): tag is Language =>

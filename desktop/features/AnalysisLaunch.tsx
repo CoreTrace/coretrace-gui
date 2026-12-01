@@ -292,7 +292,7 @@ export function AnalysisLaunch({
           )}
           {analyserInfo?.prerequisite && (
             <div>
-              <p role="alert">{analyserInfo.prerequisite}</p>
+              <p role="alert">{errorMessage(analyserInfo.prerequisite)}</p>
               <button
                 disabled={preparing}
                 onClick={() => void refreshAnalyser()}
@@ -302,7 +302,7 @@ export function AnalysisLaunch({
             </div>
           )}
           {analyserInfo?.managedError && (
-            <p role="alert">{analyserInfo.managedError}</p>
+            <p role="alert">{errorMessage(analyserInfo.managedError)}</p>
           )}
           <ToolCoverage analyser={analyserInfo?.path ?? ""} />
           <ToolOptionsEditor

@@ -136,13 +136,18 @@ async fn discover_package(
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| format!("Impossible de vérifier les versions CoreTrace : {error}"))?;
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("Impossible de vérifier les versions CoreTrace : {error}"))?
+    {
         if body.len() + chunk.len() > 2 * 1024 * 1024 {
             return Err("La liste des versions CoreTrace est trop volumineuse.".into());
         }
         body.extend_from_slice(&chunk);
     }
-    let releases = serde_json::from_slice(&body).map_err(|error| error.to_string())?;
+    let releases = serde_json::from_slice(&body)
+        .map_err(|error| format!("Impossible de vérifier les versions CoreTrace : {error}"))?;
     Ok(compatible_package(releases, target, suffix))
 }
 
@@ -338,7 +343,11 @@ async fn download(package: &Package, path: &Path, transfer: &Transfer) -> Result
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| format!("Téléchargement CoreTrace impossible : {e}"))?;
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Téléchargement CoreTrace impossible : {e}"))?
+    {
         length += chunk.len() as u64;
         if length > package.bytes {
             return Err("Taille du téléchargement CoreTrace incorrecte.".into());

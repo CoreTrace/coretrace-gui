@@ -354,11 +354,11 @@ export function Settings({
             </div>
           )}
         {analyserInfo?.prerequisite && (
-          <p role="alert">{analyserInfo.prerequisite}</p>
+          <p role="alert">{errorMessage(analyserInfo.prerequisite)}</p>
         )}
         {analyserInfo?.managedError && (
           <div className="setting-row">
-            <p role="alert">{analyserInfo.managedError}</p>
+            <p role="alert">{errorMessage(analyserInfo.managedError)}</p>
             <button
               disabled={installing}
               onClick={() => void prepareAnalyser?.().catch(() => {})}
