@@ -78,6 +78,11 @@ export interface DeviceCode {
   interval: number;
   expiresIn: number;
 }
+export type CloudReport =
+  | { kind: "available"; text: string }
+  | { kind: "unavailable"; reason: string }
+  | { kind: "unreadable"; reason: string };
+
 export interface Finding {
   rule: string;
   level: string;

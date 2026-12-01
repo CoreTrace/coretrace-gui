@@ -298,7 +298,7 @@ it("marks a level with its letter, not its name", () => {
   expect(mark.textContent).toBe("E");
 });
 
-it("loads the reports of a job opened from the history", async () => {
+it("shows a fast report while a slow one is pending and retries only the failed tool", async () => {
   // The listing carries no runs, so a job picked from the history arrives with
   // an empty run list and the detail follows a moment later. Fetching reports
   // only on the first render left every past analysis reading "Résultats 0".
@@ -311,11 +311,19 @@ it("loads the reports of a job opened from the history", async () => {
   };
   const detailed = {
     ...listed,
-    runs: [{ id: "run-1", tool: "ctrace", execution_status: "finished" }],
+    runs: [
+      { id: "run-1", tool: "ctrace", execution_status: "finished" },
+      { id: "run-2", tool: "cppcheck", execution_status: "finished" },
+    ],
   };
   vi.mocked(desktop.readCloud).mockResolvedValue(detailed as never);
-  const report = vi.fn().mockResolvedValue(
-    JSON.stringify({
+  let finishSlow!: (value: { kind: "unavailable"; reason: string }) => void;
+  const slow = new Promise((resolve) => {
+    finishSlow = resolve;
+  });
+  const result = {
+    kind: "available",
+    text: JSON.stringify({
       findings: [
         {
           rule_id: "uninitvar",
@@ -325,7 +333,12 @@ it("loads the reports of a job opened from the history", async () => {
         },
       ],
     }),
-  );
+  };
+  const report = vi
+    .fn()
+    .mockResolvedValueOnce(result)
+    .mockReturnValueOnce(slow)
+    .mockResolvedValueOnce({ kind: "available", text: '{"runs":[]}' });
   (desktop as unknown as { report: unknown }).report = report;
 
   render(
@@ -357,6 +370,17 @@ it("loads the reports of a job opened from the history", async () => {
     expect(report).toHaveBeenCalledWith("alpha", "job-1", "run-1"),
   );
   await screen.findByText("Uninitialized variable: name");
+  expect(screen.getByText("1 / 2 rapports d’outils valides")).toBeDefined();
+  finishSlow({ kind: "unavailable", reason: "Rapport introuvable" });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Réessayer cppcheck" }),
+  );
+  await screen.findByText("2 / 2 rapports d’outils valides");
+  expect(report.mock.calls.map((call) => call[2])).toEqual([
+    "run-1",
+    "run-2",
+    "run-2",
+  ]);
 });
 
 it("the one button starts whatever analysis the application decides", async () => {

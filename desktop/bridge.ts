@@ -8,6 +8,7 @@ import type {
   Job,
   LocalResult,
   LocalRun,
+  CloudReport,
   ReportBody,
   ToolStatus,
   Workspace,
@@ -152,7 +153,7 @@ export const desktop = {
   cancelCloud: (org: string, id: string) =>
     call<void>("cloud_cancel", { org, id }),
   report: (org: string, id: string, run: string) =>
-    call<string>("cloud_report", { org, id, run }),
+    call<CloudReport>("cloud_report", { org, id, run }),
   /** Opens GitHub's authorisation in the system browser; resolves with the URL. */
   connectGitHub: () => call<string>("connect_github"),
   openAccount: (page: "device" | "dashboard" | "repositories" | "settings") =>

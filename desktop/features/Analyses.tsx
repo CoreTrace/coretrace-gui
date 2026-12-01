@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CloudRun } from "./CloudRun";
 import {
   ArrowLeft,
@@ -25,6 +25,7 @@ import type { CloudModel } from "../useCloud";
 import type { CloudRunModel } from "../useCloudRun";
 import type { Finding, Job, LocalResult, LocalRun, Repository } from "../types";
 import { JobRows } from "./Dashboard";
+import { ReportCache } from "../reportCache";
 import { ReportDialog } from "./ReportDialog";
 
 /** The first line of a tool's output that looks like the reason it stopped. */
@@ -50,8 +51,11 @@ const GROUP: Record<string, string> = {
 
 const FINDINGS_PER_PAGE = 50;
 
-/** Reports of finished runs, which are immutable once written. */
-const reportCache = new Map<string, string>();
+type RunReport =
+  | { kind: "loading" }
+  | { kind: "absent" }
+  | { kind: "valid"; findings: Finding[] }
+  | { kind: "unavailable" | "unreadable"; reason: string };
 
 /** The letter and colour a level gets, as the web application shows them. */
 const MARK: Record<string, { letter: string; label: string }> = {
@@ -115,7 +119,7 @@ export function Findings({
         <h2>
           Résultats{" "}
           <span className="muted">
-            {loading
+            {loading && !findings.length
               ? "…"
               : query
                 ? `${matchCount} sur ${findings.length}`
@@ -149,7 +153,7 @@ export function Findings({
             <p className="skeleton line" />
           </article>
         ))}
-      {!loading && lastPage > 0 && (
+      {lastPage > 0 && (
         <nav
           className="findings-pagination inline"
           aria-label="Pagination des résultats"
@@ -177,51 +181,48 @@ export function Findings({
           </button>
         </nav>
       )}
-      {!loading &&
-        groups.map(({ level, findings: group, start: groupStart }) => {
-          const first = Math.max(0, start - groupStart);
-          const last = Math.min(group.length, end - groupStart);
-          if (first >= last) return null;
-          return (
-            <div className="finding-group" key={level}>
-              <h3 className="muted small">
-                {GROUP[level]} · {group.length}
-              </h3>
-              {group.slice(first, last).map((f, i) => (
-                <button
-                  className={`finding ${f.level}`}
-                  key={`${f.path}-${f.line}-${first + i}`}
-                  disabled={!f.path}
-                  title={f.path ? "Ouvrir dans l’éditeur" : "Aucun emplacement"}
-                  onClick={() => open(f.path, f.line)}
-                >
-                  <div className="inline">
-                    <span
-                      className={`mark ${f.level}`}
-                      title={MARK[f.level]?.label ?? f.level}
-                      aria-label={MARK[f.level]?.label ?? f.level}
-                    >
-                      {MARK[f.level]?.letter ?? f.level.charAt(0).toUpperCase()}
-                    </span>
-                    {/* Where, first: the reader reads the message and jumps to the
+      {groups.map(({ level, findings: group, start: groupStart }) => {
+        const first = Math.max(0, start - groupStart);
+        const last = Math.min(group.length, end - groupStart);
+        if (first >= last) return null;
+        return (
+          <div className="finding-group" key={level}>
+            <h3 className="muted small">
+              {GROUP[level]} · {group.length}
+            </h3>
+            {group.slice(first, last).map((f, i) => (
+              <button
+                className={`finding ${f.level}`}
+                key={`${f.path}-${f.line}-${first + i}`}
+                disabled={!f.path}
+                title={f.path ? "Ouvrir dans l’éditeur" : "Aucun emplacement"}
+                onClick={() => open(f.path, f.line)}
+              >
+                <div className="inline">
+                  <span
+                    className={`mark ${f.level}`}
+                    title={MARK[f.level]?.label ?? f.level}
+                    aria-label={MARK[f.level]?.label ?? f.level}
+                  >
+                    {MARK[f.level]?.letter ?? f.level.charAt(0).toUpperCase()}
+                  </span>
+                  {/* Where, first: the reader reads the message and jumps to the
                 code, so the place to jump to is the row's leading element. */}
-                    <strong className="location">
-                      <FileCode2 size={13} />
-                      {f.path || "Sans emplacement"}:{f.line}
-                    </strong>
-                    <span className="muted small">
-                      {f.tool} {f.rule}
-                    </span>
-                    {f.origin === "cloud" && (
-                      <span className="badge">cloud</span>
-                    )}
-                  </div>
-                  <p>{f.message}</p>
-                </button>
-              ))}
-            </div>
-          );
-        })}
+                  <strong className="location">
+                    <FileCode2 size={13} />
+                    {f.path || "Sans emplacement"}:{f.line}
+                  </strong>
+                  <span className="muted small">
+                    {f.tool} {f.rule}
+                  </span>
+                  {f.origin === "cloud" && <span className="badge">cloud</span>}
+                </div>
+                <p>{f.message}</p>
+              </button>
+            ))}
+          </div>
+        );
+      })}
       {!loading && !matchCount && (
         <p className="muted">
           {findings.length
@@ -235,6 +236,7 @@ export function Findings({
 
 function JobDetail({
   initial,
+  cache,
   cloud,
   close,
   notify,
@@ -242,6 +244,7 @@ function JobDetail({
   rerun,
 }: {
   initial: Job;
+  cache: ReportCache;
   cloud: CloudModel;
   close: () => void;
   notify: (message: string) => void;
@@ -249,9 +252,15 @@ function JobDetail({
   rerun: (repo: Repository, ref: string) => void;
 }) {
   const [job, setJob] = useState(initial);
-  const [findings, setFindings] = useState<Finding[]>([]);
-  const [reportErrors, setReportErrors] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [reports, setReports] = useState<Record<string, RunReport>>({});
+  const inFlight = useRef(new Set<string>());
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [pollError, setPollError] = useState("");
   const confirm = useConfirm();
   useEffect(() => {
@@ -279,45 +288,65 @@ function JobDetail({
     };
   }, [initial.id, cloud.org]);
   const finished = terminal(job);
-  const runKey = job.runs.map((run) => run.id).join(",");
+  const changeReport = (id: string, result: RunReport) => {
+    if (mounted.current)
+      setReports((current) => ({ ...current, [id]: result }));
+  };
+  const fetchReport = async (run: Job["runs"][number]) => {
+    if (inFlight.current.has(run.id)) return;
+    if (run.execution_outcome === "cancelled" && !run.started_at) {
+      changeReport(run.id, { kind: "absent" });
+      return;
+    }
+    const key = `${job.id}/${run.id}`;
+    const cached = cache.get(key);
+    if (cached) {
+      changeReport(run.id, { kind: "valid", findings: cached });
+      return;
+    }
+    inFlight.current.add(run.id);
+    changeReport(run.id, { kind: "loading" });
+    try {
+      const result = await desktop.report(cloud.org, job.id, run.id);
+      if (result.kind !== "available") {
+        changeReport(run.id, result);
+        return;
+      }
+      try {
+        const findings = parseFindings(result.text, run.tool, "cloud");
+        cache.put(key, findings, result.text);
+        changeReport(run.id, { kind: "valid", findings });
+      } catch (e) {
+        changeReport(run.id, { kind: "unreadable", reason: errorMessage(e) });
+      }
+    } catch (e) {
+      changeReport(run.id, { kind: "unavailable", reason: errorMessage(e) });
+    } finally {
+      inFlight.current.delete(run.id);
+    }
+  };
   useEffect(() => {
     if (!finished) return;
-    let active = true;
-    setLoading(true);
-    setReportErrors([]);
-    void Promise.allSettled(
-      job.runs.map(async (run) => {
-        // A finished run's report never changes, so fetching it again on every
-        // visit only adds two round trips to the platform and its storage.
-        const key = `${job.id}/${run.id}`;
-        let text = reportCache.get(key);
-        if (text === undefined) {
-          text = await desktop.report(cloud.org, job.id, run.id);
-          reportCache.set(key, text);
-        }
-        return parseFindings(text, run.tool, "cloud");
+    for (const run of job.runs) {
+      if (!reports[run.id]) void fetchReport(run);
+    }
+  }, [finished, job.runs, reports]);
+  const findings = useMemo(
+    () =>
+      job.runs.flatMap((run) => {
+        const report = reports[run.id];
+        return report?.kind === "valid" ? report.findings : [];
       }),
-    ).then((results) => {
-      if (!active) return;
-      setFindings(
-        results.flatMap((r) => (r.status === "fulfilled" ? r.value : [])),
-      );
-      setReportErrors(
-        results.flatMap((r, i) =>
-          r.status === "rejected"
-            ? [`${job.runs[i].tool} : ${errorMessage(r.reason)}`]
-            : [],
-        ),
-      );
-      setLoading(false);
-    });
-    return () => {
-      active = false;
-    };
-    // The runs matter, not just the job: the listing carries none, so a job
-    // opened from the history starts with an empty run list and its reports
-    // would never be fetched once the detail arrived.
-  }, [finished, job.id, cloud.org, runKey]);
+    [job.runs, reports],
+  );
+  const validReports = job.runs.filter(
+    (run) => reports[run.id]?.kind === "valid",
+  ).length;
+  const pendingReports =
+    finished &&
+    job.runs.some(
+      (run) => !reports[run.id] || reports[run.id].kind === "loading",
+    );
   const repository = cloud.repositories.find(
     (r) => r.full_name === job.source?.repo_full_name,
   );
@@ -405,17 +434,38 @@ function JobDetail({
         </div>
       )}
 
-      {reportErrors.map((error) => (
-        <p className="error small" key={error}>
-          {error}
+      {finished && job.runs.length > 0 && (
+        <p className="muted small" role="status">
+          {validReports} / {job.runs.length} rapports d’outils valides
         </p>
-      ))}
+      )}
+      {(validReports > 0 || pendingReports) && (
+        <Findings findings={findings} open={open} loading={pendingReports} />
+      )}
       {finished &&
-        (loading ||
-          findings.length > 0 ||
-          (!reportErrors.length && job.runs.length > 0)) && (
-          <Findings findings={findings} open={open} loading={loading} />
-        )}
+        job.runs.map((run) => {
+          const report = reports[run.id];
+          if (!report || report.kind === "loading" || report.kind === "valid")
+            return null;
+          if (report.kind === "absent")
+            return (
+              <p className="muted small" key={run.id}>
+                {run.tool} · Outil annulé avant exécution.
+              </p>
+            );
+          return (
+            <p className="error small" key={run.id}>
+              {run.tool} ·{" "}
+              {report.kind === "unreadable"
+                ? "Rapport illisible"
+                : "Rapport indisponible"}{" "}
+              · {report.reason}{" "}
+              <button onClick={() => void fetchReport(run)}>
+                Réessayer {run.tool}
+              </button>
+            </p>
+          );
+        })}
       <details className="tool-runs">
         <summary>Exécution des outils · {job.runs.length}</summary>
         {job.runs.map((run) => (
@@ -514,6 +564,26 @@ export function Analyses({
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [running, setRunning] = useState(false);
   const [filter, setFilter] = useState("");
+  const [jobId, setJobId] = useState("");
+  const [lookingUp, setLookingUp] = useState(false);
+  const [lookupError, setLookupError] = useState("");
+  const account = cloud.me?.user_id;
+  const cache = useMemo(
+    () => new ReportCache(account ? undefined : 0),
+    [account, cloud.org, cloud.baseUrl],
+  );
+  const openOlderJob = async () => {
+    setLookingUp(true);
+    setLookupError("");
+    try {
+      const job = await desktop.readCloud<Job>("job", cloud.org, jobId.trim());
+      select(job);
+    } catch (e) {
+      setLookupError(errorMessage(e));
+    } finally {
+      setLookingUp(false);
+    }
+  };
   const [status, setStatus] = useState("");
   const confirm = useConfirm();
   const [reporting, setReporting] = useState(false);
@@ -593,6 +663,7 @@ export function Analyses({
         <JobDetail
           key={`${cloud.org}/${selected.id}`}
           initial={selected}
+          cache={cache}
           cloud={cloud}
           close={() => select(null)}
           notify={notify}
@@ -957,10 +1028,33 @@ export function Analyses({
             )}
             select={select}
           />
-          {cloud.jobs.length >= 200 && (
-            <p className="muted small">
-              Affichage des 200 analyses les plus récentes.
-            </p>
+          {cloud.me && cloud.org && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (jobId.trim() && !lookingUp) void openOlderJob();
+              }}
+            >
+              <p className="muted small">
+                La recherche porte sur les 200 analyses les plus récentes.
+                Ouvrez une analyse plus ancienne avec son identifiant.
+              </p>
+              <div className="inline">
+                <input
+                  aria-label="Identifiant de l’analyse"
+                  value={jobId}
+                  onChange={(e) => setJobId(e.target.value)}
+                />
+                <button disabled={!jobId.trim() || lookingUp} type="submit">
+                  Ouvrir cette analyse
+                </button>
+              </div>
+              {lookupError && (
+                <p role="alert" className="error">
+                  {lookupError}
+                </p>
+              )}
+            </form>
           )}
         </>
       )}
