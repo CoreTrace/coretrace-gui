@@ -431,3 +431,9 @@ it("offers only settings supported by the installed local analyser and invokes t
     local: { stackLimit: 65536 },
   });
 });
+
+it("skips workspace indexing when no selectable cloud tool needs defaults", async () => {
+  launch([]);
+  await Promise.resolve();
+  expect(desktop.allFiles).not.toHaveBeenCalled();
+});

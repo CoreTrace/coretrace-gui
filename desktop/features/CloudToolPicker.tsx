@@ -62,10 +62,12 @@ export function useToolSelection(
     recall(preference),
   );
 
+  const needsLanguageDetection = tools.some((tool) => tool.entitled);
   useEffect(() => {
     let current = true;
     setLanguages([]);
     setChosen(recall(preference));
+    if (!needsLanguageDetection) return;
     // Without the file list nothing is preselected and the reader picks by
     // hand: a listing that fails is no reason to refuse the run.
     Promise.resolve()
@@ -77,7 +79,7 @@ export function useToolSelection(
     return () => {
       current = false;
     };
-  }, [workspaceId, preference]);
+  }, [workspaceId, preference, needsLanguageDetection]);
 
   const defaults = useMemo(
     () => defaultTools(tools, languages),
