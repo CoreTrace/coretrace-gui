@@ -81,6 +81,9 @@ pub struct Settings {
     /// Recent local runs, by folder, newest first.
     pub local_runs: HashMap<String, Vec<LocalRun>>,
     report_storage_version: u8,
+    /// Full run artifacts to remove after their history rows have been committed away.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    retired_artifacts: Vec<String>,
 }
 
 fn folder_key(folder: &Path) -> String {
@@ -89,7 +92,8 @@ fn folder_key(folder: &Path) -> String {
 
 /// Adds a run to its folder's history, dropping the oldest past the cap.
 pub fn remember_local_run(app: &tauri::AppHandle, folder: &Path, mut run: LocalRun) {
-    update(app, |path, settings| {
+    let mut retired = Vec::new();
+    let result = try_update(app, |path, settings| {
         let key = folder_key(folder);
         if let Some(report) = run.report.take() {
             match compress_report(&report) {
@@ -115,12 +119,7 @@ pub fn remember_local_run(app: &tauri::AppHandle, folder: &Path, mut run: LocalR
                 }
             }
         }
-        let runs = settings.local_runs.entry(key.clone()).or_default();
-        runs.insert(0, run);
-        let mut removed: Vec<_> = runs
-            .drain(LOCAL_RUNS_KEPT.min(runs.len())..)
-            .map(|run| report_path(path, &key, &run.id))
-            .collect();
+        let mut removed = insert_history_row(path, settings, key, run, &mut retired);
         removed.extend(trim_report_budget(
             path,
             &mut settings.local_runs,
@@ -128,18 +127,78 @@ pub fn remember_local_run(app: &tauri::AppHandle, folder: &Path, mut run: LocalR
         ));
         Ok(removed)
     });
+    match result {
+        Ok(()) => purge_retired_artifacts(app, &retired),
+        Err(reason) => eprintln!("Session locale : {reason}"),
+    }
+}
+
+fn insert_history_row(
+    path: &Path,
+    settings: &mut Settings,
+    key: String,
+    run: LocalRun,
+    retired: &mut Vec<String>,
+) -> Vec<PathBuf> {
+    let runs = settings.local_runs.entry(key.clone()).or_default();
+    runs.insert(0, run);
+    let mut removed = Vec::new();
+    for run in runs.drain(LOCAL_RUNS_KEPT.min(runs.len())..) {
+        removed.push(report_path(path, &key, &run.id));
+        if run.artifacts_available {
+            retired.push(run.id);
+        }
+    }
+    settings.retired_artifacts.extend(retired.iter().cloned());
+    removed
+}
+
+fn deleted_artifacts(
+    retired: &[String],
+    mut remove: impl FnMut(&str) -> Result<(), String>,
+) -> HashSet<&str> {
+    retired
+        .iter()
+        .filter_map(|id| match remove(id) {
+            Ok(()) => Some(id.as_str()),
+            Err(reason) => {
+                eprintln!("Résultats locaux : {reason}");
+                None
+            }
+        })
+        .collect()
+}
+
+fn purge_retired_artifacts(app: &tauri::AppHandle, retired: &[String]) {
+    let deleted = deleted_artifacts(retired, |id| {
+        crate::analysis::remove_local_artifacts(app, id)
+    });
+    if deleted.is_empty() {
+        return;
+    }
+    update(app, |_, settings| {
+        settings
+            .retired_artifacts
+            .retain(|id| !deleted.contains(id.as_str()));
+        Ok(Vec::new())
+    });
 }
 
 /// Marks a run as reported, so the button says so after a restart too.
-pub fn remember_reported(app: &tauri::AppHandle, folder: &Path, run_id: &str) {
-    update(app, |_, settings| {
-        if let Some(runs) = settings.local_runs.get_mut(&folder_key(folder)) {
-            for run in runs.iter_mut().filter(|r| r.id == run_id) {
-                run.reported = true;
-            }
-        }
+pub fn remember_reported(
+    app: &tauri::AppHandle,
+    folder: &Path,
+    run_id: &str,
+) -> Result<(), String> {
+    try_update(app, |_, settings| {
+        let run = settings
+            .local_runs
+            .get_mut(&folder_key(folder))
+            .and_then(|runs| runs.iter_mut().find(|r| r.id == run_id))
+            .ok_or("Analyse introuvable dans cet historique.")?;
+        run.reported = true;
         Ok(Vec::new())
-    });
+    })
 }
 
 /// Recent run metadata uses no report bodies over IPC.
@@ -367,22 +426,26 @@ fn read_session(app: &tauri::AppHandle) -> Result<Settings, String> {
     read_settings(&path)
 }
 
+pub(crate) fn try_update(
+    app: &tauri::AppHandle,
+    change: impl FnOnce(&Path, &mut Settings) -> Result<Vec<PathBuf>, String>,
+) -> Result<(), String> {
+    let path = file(app)?;
+    let _lock = SESSION_LOCK.lock().unwrap();
+    let mut settings = read_settings(&path)?;
+    let removed = change(&path, &mut settings)?;
+    save_settings(&path, &settings)?;
+    for report in removed {
+        let _ = std::fs::remove_file(report);
+    }
+    Ok(())
+}
+
 fn update(
     app: &tauri::AppHandle,
     change: impl FnOnce(&Path, &mut Settings) -> Result<Vec<PathBuf>, String>,
 ) {
-    let result = (|| {
-        let path = file(app)?;
-        let _lock = SESSION_LOCK.lock().unwrap();
-        let mut settings = read_settings(&path)?;
-        let removed = change(&path, &mut settings)?;
-        save_settings(&path, &settings)?;
-        for report in removed {
-            let _ = std::fs::remove_file(report);
-        }
-        Ok::<(), String>(())
-    })();
-    if let Err(reason) = result {
+    if let Err(reason) = try_update(app, change) {
         eprintln!("Session locale : {reason}");
     }
 }
@@ -431,6 +494,9 @@ pub fn restore_session(
         cleanup_orphan_reports(&path, &settings);
         settings
     };
+    // Retry deletions interrupted after the history index commit. Directories
+    // without journal entries may still belong to an active analysis.
+    purge_retired_artifacts(&app, &remembered.retired_artifacts);
     let mut open = Vec::new();
     for path in remembered.workspaces {
         if let Ok(restored) = activate(&workspace, path) {
@@ -603,6 +669,55 @@ mod tests {
         assert_eq!(recovered.report_bytes, Some(body.len()));
         cleanup_orphan_reports(&path, &settings);
         assert!(report_path(&path, "workspace", "run-id").exists());
+    }
+
+    #[test]
+    fn only_dropped_history_rows_schedule_raw_artifacts_for_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.json");
+        let folder = "workspace".to_string();
+        let make_run = |id: usize| LocalRun {
+            id: id.to_string(),
+            started_at: id as u64,
+            label: "src".into(),
+            files: 1,
+            exit_code: Some(0),
+            cancelled: false,
+            warnings: vec![],
+            report: None,
+            report_available: true,
+            report_bytes: Some(50),
+            report_unavailable: None,
+            artifacts_available: true,
+            coverage: None,
+            reported: false,
+        };
+        let mut settings = Settings::default();
+        for id in 0..=LOCAL_RUNS_KEPT {
+            insert_history_row(
+                &path,
+                &mut settings,
+                folder.clone(),
+                make_run(id),
+                &mut Vec::new(),
+            );
+        }
+        assert_eq!(settings.retired_artifacts, ["0"]);
+        assert_eq!(settings.local_runs[&folder].len(), LOCAL_RUNS_KEPT);
+
+        trim_report_budget(&path, &mut settings.local_runs, 0);
+        assert_eq!(settings.retired_artifacts, ["0"]);
+        save_settings(&path, &settings).unwrap();
+        let restored = read_settings(&path).unwrap();
+        assert_eq!(restored.retired_artifacts, ["0"]);
+        assert!(
+            deleted_artifacts(&restored.retired_artifacts, |_| Err("file locked".into()))
+                .is_empty()
+        );
+        assert_eq!(
+            deleted_artifacts(&restored.retired_artifacts, |_| Ok(())),
+            HashSet::from(["0"])
+        );
     }
 
     #[test]
