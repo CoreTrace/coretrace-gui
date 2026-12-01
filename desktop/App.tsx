@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { desktop, errorMessage, native, type AnalyserStatus } from "./bridge";
+import { invalidateCoverage } from "./components/ToolCoverage";
 import { DesktopUpdate } from "./components/DesktopUpdate";
 import { Dialog, useConfirm } from "./components/Dialog";
 import { isLocalSource } from "./launch";
@@ -538,11 +539,15 @@ export default function App() {
     });
     void refreshAnalyser();
   };
+  const changeAnalyser = (path: string) => {
+    setAnalyser(path);
+    invalidateCoverage();
+  };
   const managedInstall = async (version: string) => {
     setInstalling(true);
     try {
       const path = await desktop.installAnalyser(version);
-      setAnalyser(path);
+      changeAnalyser(path);
       return path;
     } finally {
       setInstalling(false);
@@ -635,7 +640,7 @@ export default function App() {
   const chooseLocalAnalyser = async () => {
     try {
       const path = await desktop.chooseAnalyser();
-      if (path) setAnalyser(path);
+      if (path) changeAnalyser(path);
       await refreshAnalyser();
     } catch (e) {
       setLaunchError(errorMessage(e));
@@ -1089,7 +1094,7 @@ export default function App() {
             <Settings
               cloud={cloud}
               analyser={analyser}
-              setAnalyser={setAnalyser}
+              setAnalyser={changeAnalyser}
               analyserInfo={analyserInfo}
               installing={installing || localRunning || preparing}
               installAnalyser={managedInstall}

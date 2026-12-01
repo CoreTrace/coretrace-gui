@@ -31,7 +31,7 @@ import type {
   Repository,
   Workspace,
 } from "../types";
-import { JobRows } from "./Dashboard";
+import { JobHistory } from "./Dashboard";
 import { ReportCache } from "../reportCache";
 import { ReportParser } from "../reportParser";
 import { ReportDialog } from "./ReportDialog";
@@ -1263,41 +1263,54 @@ export function Analyses({
               </div>
             </>
           )}
-          <div className="section-heading">
-            <h2>Historique de l’organisation</h2>
-            <div className="inline">
-              <input
-                aria-label="Filtrer par dépôt"
-                placeholder="Rechercher un dépôt…"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
+          {cloud.me && cloud.org && (
+            <>
+              <div className="section-heading">
+                <h2>Historique de l’organisation</h2>
+                <div className="inline">
+                  <input
+                    aria-label="Filtrer par dépôt"
+                    placeholder="Rechercher un dépôt…"
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                  />
+                  <select
+                    aria-label="Filtrer par statut"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value)}
+                  >
+                    <option value="">Tous les statuts</option>
+                    <option value="running">En cours</option>
+                    <option value="completed">Terminées</option>
+                    <option value="rejected">Refusées</option>
+                    <option value="cancelled">Annulées</option>
+                  </select>
+                </div>
+              </div>
+              <JobHistory
+                cloud={cloud}
+                jobs={cloud.jobs.filter(
+                  (job) =>
+                    (job.source?.repo_full_name ?? job.label ?? "")
+                      .toLowerCase()
+                      .includes(filter.toLowerCase()) &&
+                    (!status ||
+                      (status === "running"
+                        ? !terminal(job)
+                        : job.status === status)),
+                )}
+                select={select}
+                clearFilter={
+                  filter || status
+                    ? () => {
+                        setFilter("");
+                        setStatus("");
+                      }
+                    : undefined
+                }
               />
-              <select
-                aria-label="Filtrer par statut"
-                value={status}
-                onChange={(e) => setStatus(e.target.value)}
-              >
-                <option value="">Tous les statuts</option>
-                <option value="running">En cours</option>
-                <option value="completed">Terminées</option>
-                <option value="rejected">Refusées</option>
-                <option value="cancelled">Annulées</option>
-              </select>
-            </div>
-          </div>
-          <JobRows
-            jobs={cloud.jobs.filter(
-              (job) =>
-                (job.source?.repo_full_name ?? job.label ?? "")
-                  .toLowerCase()
-                  .includes(filter.toLowerCase()) &&
-                (!status ||
-                  (status === "running"
-                    ? !terminal(job)
-                    : job.status === status)),
-            )}
-            select={select}
-          />
+            </>
+          )}
           {cloud.me && cloud.org && (
             <form
               onSubmit={(event) => {

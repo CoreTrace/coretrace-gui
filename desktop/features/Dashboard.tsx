@@ -7,7 +7,7 @@ import {
   Play,
   Sparkles,
 } from "lucide-react";
-import type { CloudModel } from "../useCloud";
+import type { CloudModel, ResourceState } from "../useCloud";
 import type { Job, LocalRun, Page, Workspace } from "../types";
 import {
   accessLabel,
@@ -19,6 +19,74 @@ import {
   usage,
 } from "../model";
 
+export function CloudResourceNotice({
+  state,
+  label,
+  retry,
+}: {
+  state?: ResourceState;
+  label: string;
+  retry: () => void;
+}) {
+  if (state?.error) {
+    return (
+      <div className="notice inline">
+        <span role="alert">
+          {label} indisponible.{" "}
+          {state.ready && "Les données précédentes restent affichées. "}
+          {state.error}
+        </span>
+        <button onClick={retry}>Réessayer</button>
+      </div>
+    );
+  }
+  if (!state || state.loading) {
+    return (
+      <p role="status" className="muted small">
+        {state?.ready ? "Actualisation" : "Chargement"} · {label}
+      </p>
+    );
+  }
+  return null;
+}
+
+export function JobHistory({
+  cloud,
+  jobs,
+  select,
+  clearFilter,
+}: {
+  cloud: CloudModel;
+  jobs: Job[];
+  select: (job: Job) => void;
+  clearFilter?: () => void;
+}) {
+  const state = cloud.states?.jobs;
+  return (
+    <>
+      <CloudResourceNotice
+        state={state}
+        label="Historique cloud"
+        retry={() => void cloud.refresh(["jobs"])}
+      />
+      {jobs.length > 0 ? (
+        <JobRows jobs={jobs} select={select} />
+      ) : (
+        state?.ready &&
+        !state.loading &&
+        !state.error &&
+        (clearFilter && cloud.jobs.length > 0 ? (
+          <div className="empty">
+            <p>Aucune analyse ne correspond aux filtres.</p>
+            <button onClick={clearFilter}>Effacer les filtres</button>
+          </div>
+        ) : (
+          <JobRows jobs={jobs} select={select} />
+        ))
+      )}
+    </>
+  );
+}
 export function JobRows({
   jobs,
   select,
@@ -119,7 +187,7 @@ export function Dashboard({
           </button>
         )}
       </div>
-      {cloud.me && (
+      {cloud.me && cloud.org && (
         <>
           <div className="section-heading">
             <h2>Votre organisation</h2>
@@ -130,6 +198,11 @@ export function Dashboard({
               {cloud.org || "Choisir une organisation"} <ArrowRight size={14} />
             </button>
           </div>
+          <CloudResourceNotice
+            state={cloud.states?.limits}
+            label="Quota"
+            retry={() => void cloud.refresh(["limits"])}
+          />
           <div className="metrics">
             <article>
               <span className="muted">CTU disponibles</span>
@@ -253,20 +326,29 @@ export function Dashboard({
           </div>
         </section>
       )}
-      <div className="section-heading">
-        <div>
-          <h2>Analyses récentes</h2>
-          <p className="muted small">
-            {cloud.me
-              ? "Les derniers résultats de l’organisation sélectionnée."
-              : "Connectez-vous pour retrouver l’historique de votre organisation."}
-          </p>
-        </div>
-        <button className="text-button" onClick={() => navigate("analyses")}>
-          Tout voir <ArrowRight size={14} />
-        </button>
-      </div>
-      <JobRows jobs={cloud.jobs.slice(0, 10)} select={selectJob} />
+      {cloud.me && cloud.org && (
+        <>
+          <div className="section-heading">
+            <div>
+              <h2>Analyses récentes</h2>
+              <p className="muted small">
+                Les derniers résultats de l’organisation sélectionnée.
+              </p>
+            </div>
+            <button
+              className="text-button"
+              onClick={() => navigate("analyses")}
+            >
+              Tout voir <ArrowRight size={14} />
+            </button>
+          </div>
+          <JobHistory
+            cloud={cloud}
+            jobs={cloud.jobs.slice(0, 10)}
+            select={selectJob}
+          />
+        </>
+      )}
     </div>
   );
 }

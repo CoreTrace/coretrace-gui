@@ -22,12 +22,14 @@ const names: Record<Resource, string> = {
   repositories: "Dépôts",
   tools: "Outils",
 };
-type ResourceState = { loading: boolean; error: string };
+export type ResourceState = { loading: boolean; error: string; ready: boolean };
 type States = Partial<Record<Resource, ResourceState>>;
 
 export function useCloud() {
   const [me, setMe] = useState<Me | null>(null);
-  const [org, setOrg] = useState("");
+  const [org, setOrgState] = useState("");
+  const orgRef = useRef("");
+  const signedIn = me !== null;
   const [data, setData] = useState<Data>(empty);
   const [states, setStates] = useState<States>({});
   const [identityError, setIdentityError] = useState("");
@@ -40,6 +42,14 @@ export function useCloud() {
     repositories: 0,
     tools: 0,
   });
+  const setOrg = useCallback((next: string) => {
+    if (orgRef.current === next) return;
+    orgRef.current = next;
+    epoch.current++;
+    setData(empty());
+    setStates({});
+    setOrgState(next);
+  }, []);
   const reconnect = useCallback(async () => {
     const request = ++identityEpoch.current;
     try {
@@ -51,9 +61,9 @@ export function useCloud() {
       setIdentityError("");
       setBaseUrl(status.baseUrl);
       setMe(identity);
-      setOrg((previous) =>
-        identity?.orgs.some((o) => o.slug === previous)
-          ? previous
+      setOrg(
+        identity?.orgs.some((o) => o.slug === orgRef.current)
+          ? orgRef.current
           : (identity?.orgs[0]?.slug ?? ""),
       );
       return identity;
@@ -61,7 +71,7 @@ export function useCloud() {
       if (request === identityEpoch.current) setIdentityError(errorMessage(e));
       throw e;
     }
-  }, []);
+  }, [setOrg]);
   useEffect(() => {
     void reconnect().catch(() => {});
     return () => {
@@ -70,7 +80,7 @@ export function useCloud() {
   }, [reconnect]);
   const refresh = useCallback(
     async (requested: Resource[] = resources) => {
-      if (!me || !org) return;
+      if (!signedIn || !org || orgRef.current !== org) return;
       const generation = epoch.current;
       await Promise.all(
         requested.map(async (key) => {
@@ -80,11 +90,15 @@ export function useCloud() {
           const store = (change: (previous: Data) => Data) => {
             if (active()) setData(change);
           };
-          const setState = (loading: boolean, error = "") => {
+          const setState = (loading: boolean, error = "", ready = false) => {
             if (active())
               setStates((previous) => ({
                 ...previous,
-                [key]: { loading, error },
+                [key]: {
+                  loading,
+                  error,
+                  ready: ready || !!previous[key]?.ready,
+                },
               }));
           };
           setState(true);
@@ -113,6 +127,7 @@ export function useCloud() {
                       org,
                       i.id,
                     );
+                    setState(true, "", true);
                     store((previous) => ({
                       ...previous,
                       repositories: [
@@ -147,7 +162,7 @@ export function useCloud() {
                 const tools = await desktop.readCloud<Tool[]>("tools", org);
                 store((previous) => ({ ...previous, tools }));
               }
-              setState(false);
+              setState(false, "", true);
             }
           } catch (e) {
             setState(false, errorMessage(e));
@@ -155,19 +170,37 @@ export function useCloud() {
         }),
       );
     },
-    [me, org],
+    [signedIn, org],
   );
   useEffect(() => {
-    setData(empty());
-    setStates({});
     void refresh();
     return () => {
       epoch.current++;
     };
   }, [refresh]);
+  const acceptGitHubLink = (identity: Me) => {
+    identityEpoch.current++;
+    setMe(identity);
+    const previous = orgRef.current;
+    if (identity.orgs.some(({ slug }) => slug === previous)) {
+      void refresh();
+    } else {
+      setOrg(identity.orgs[0]?.slug ?? "");
+    }
+  };
   const retry = async () => {
     if (identityError) {
-      await reconnect().catch(() => {});
+      try {
+        const identity = await reconnect();
+        if (
+          identity?.orgs.some(({ slug }) => slug === org) &&
+          orgRef.current === org
+        ) {
+          await refresh();
+        }
+      } catch {
+        // The identity error remains visible and retryable.
+      }
       return;
     }
     await refresh(resources.filter((key) => states[key]?.error));
@@ -202,6 +235,7 @@ export function useCloud() {
     refresh,
     retry,
     reconnect,
+    acceptGitHubLink,
     signOut,
   };
 }

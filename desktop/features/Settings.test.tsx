@@ -1,4 +1,10 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { desktop } from "../bridge";
@@ -30,11 +36,12 @@ vi.mock("../bridge", () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
-function show(me: unknown) {
-  render(
+function show(me: unknown, acceptGitHubLink = vi.fn()) {
+  return render(
     <Settings
-      cloud={{ org: "alpha", me, reconnect: vi.fn() } as unknown as CloudModel}
+      cloud={{ org: "alpha", me, acceptGitHubLink } as unknown as CloudModel}
       analyser=""
       setAnalyser={vi.fn()}
       login={vi.fn()}
@@ -113,3 +120,51 @@ it("opens the third-party licences from the About panel", async () => {
   );
   expect(desktop.openNotices).toHaveBeenCalled();
 });
+
+const account = { principal: { kind: "user" }, orgs: [{ slug: "alpha" }] };
+it("only checks link status and accepts the linked identity once", async () => {
+  vi.useFakeTimers();
+  const linked = { ...account, identities: ["https://github.com"] };
+  vi.mocked(desktop.readCloud).mockImplementation(async (resource) =>
+    resource === "me" ? linked : [],
+  );
+  const accept = vi.fn();
+  show(account, accept);
+  fireEvent.click(screen.getByRole("button", { name: "Connecter GitHub" }));
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(accept).toHaveBeenCalledExactlyOnceWith(linked);
+  expect(
+    vi.mocked(desktop.readCloud).mock.calls.filter(([name]) => name === "me"),
+  ).toHaveLength(1);
+});
+
+it.each(["cancel", "unmount", "timeout"] as const)(
+  "stops polling on %s",
+  async (action) => {
+    vi.useFakeTimers();
+    vi.mocked(desktop.readCloud).mockImplementation(async (resource) =>
+      resource === "me" ? account : [],
+    );
+    const accept = vi.fn();
+    const { unmount } = show(account, accept);
+    fireEvent.click(screen.getByRole("button", { name: "Connecter GitHub" }));
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    const reads = () =>
+      vi.mocked(desktop.readCloud).mock.calls.filter(([name]) => name === "me")
+        .length;
+    expect(reads()).toBe(1);
+    if (action === "cancel")
+      fireEvent.click(
+        screen.getByRole("button", { name: "Annuler la connexion GitHub" }),
+      );
+    if (action === "unmount") unmount();
+    if (action === "timeout") {
+      await act(async () => vi.advanceTimersByTimeAsync(120_000));
+      expect(screen.getByRole("alert").textContent).toContain("confirmée");
+    }
+    const stoppedAt = reads();
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(reads()).toBe(stoppedAt);
+    expect(accept).not.toHaveBeenCalled();
+  },
+);

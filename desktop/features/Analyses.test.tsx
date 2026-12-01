@@ -61,13 +61,13 @@ const cloud = {
   jobs: [],
   refresh: vi.fn(),
 } as unknown as CloudModel;
-function form(local: LocalResult | null = null) {
+function form(local: LocalResult | null = null, model = cloud) {
   const select = vi.fn();
   const notify = vi.fn();
   render(
     <ConfirmProvider>
       <Analyses
-        cloud={cloud}
+        cloud={model}
         selected={null}
         select={select}
         initialRepository={repo}
@@ -560,4 +560,27 @@ it("distinguishes an omitted preview from missing raw analysis coverage", async 
     screen.getByRole("button", { name: "Ouvrir les fichiers conservés" }),
   ).toBeDefined();
   expect(screen.queryByText(/ctrace n’a produit aucun rapport/)).toBeNull();
+});
+
+it("distinguishes filtered-empty cloud history and recovers when clearing filters", async () => {
+  form(null, {
+    ...cloud,
+    jobs: [
+      {
+        id: "job",
+        label: "library",
+        status: "completed",
+        created_at: "2026-01-01",
+        runs: [],
+      },
+    ],
+    states: { jobs: { loading: false, ready: true, error: "" } },
+  });
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText("Filtrer par dépôt"), "none");
+  expect(
+    screen.getByText("Aucune analyse ne correspond aux filtres."),
+  ).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Effacer les filtres" }));
+  expect(screen.getByRole("button", { name: /library/ })).toBeDefined();
 });

@@ -6,7 +6,7 @@ import {
   Settings2,
   Users,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   desktop,
   errorMessage,
@@ -47,13 +47,28 @@ export function Settings({
     cloud.me?.identities?.includes("https://github.com") ?? false;
 
   const [linkError, setLinkError] = useState("");
+  const acceptLink = useRef(cloud.acceptGitHubLink);
+  acceptLink.current = cloud.acceptGitHubLink;
+  const hasAccount = !!cloud.me;
   useEffect(() => {
-    if (!connectingGitHub || !cloud.me || githubConnected) return;
+    if (!hasAccount) setConnectingGitHub(false);
+  }, [hasAccount]);
+  useEffect(() => {
+    if (!connectingGitHub || !hasAccount || githubConnected) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
-    let attempts = 0;
+    const deadline = setTimeout(
+      () =>
+        fail(
+          "La connexion GitHub n’a pas été confirmée. Vérifiez votre navigateur puis réessayez.",
+        ),
+      120_000,
+    );
     const fail = (error: unknown) => {
       if (!active) return;
+      active = false;
+      clearTimeout(timer);
+      clearTimeout(deadline);
       setLinkError(errorMessage(error));
       setConnectingGitHub(false);
     };
@@ -62,12 +77,8 @@ export function Settings({
         const identity = await desktop.readCloud<Me>("me");
         if (!active) return;
         if (identity.identities?.includes("https://github.com")) {
-          await cloud.reconnect();
-          if (active) setConnectingGitHub(false);
-        } else if (++attempts >= 60) {
-          fail(
-            "La connexion GitHub n’a pas été confirmée. Vérifiez votre navigateur puis réessayez.",
-          );
+          setConnectingGitHub(false);
+          acceptLink.current(identity);
         } else timer = setTimeout(poll, 2000);
       } catch (e) {
         fail(e);
@@ -82,13 +93,12 @@ export function Settings({
     return () => {
       active = false;
       clearTimeout(timer);
+      clearTimeout(deadline);
     };
-  }, [connectingGitHub, !!cloud.me, githubConnected, cloud.reconnect]);
+  }, [connectingGitHub, hasAccount, githubConnected]);
   const [memberError, setMemberError] = useState("");
-  const [configRevision, setConfigRevision] = useState(0);
   const changedOptions = (next: AnalysisOptions) => {
     invalidateCoverage();
-    setConfigRevision((n) => n + 1);
     setOptions(next);
   };
   const [options, setOptions] = useState<AnalysisOptions>({
@@ -312,10 +322,7 @@ export function Settings({
             {installError}
           </p>
         )}
-        <ToolCoverage
-          analyser={analyser}
-          config={configRevision ? String(configRevision) : ""}
-        />
+        <ToolCoverage analyser={analyser} />
         {(
           [
             [

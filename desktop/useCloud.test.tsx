@@ -128,3 +128,72 @@ it("clears account data even if remote sign-out fails", async () => {
   expect(result.current.me).toBeNull();
   expect(result.current.jobs).toEqual([]);
 });
+
+it("keeps ready data on a same-organization reconnect and clears it on a switch", async () => {
+  let betaJobs!: (jobs: Job[]) => void;
+  const beta = new Promise<Job[]>((resolve) => {
+    betaJobs = resolve;
+  });
+  let fail = false;
+  const read = vi
+    .mocked(desktop.readCloud)
+    .mockImplementation(async (resource, org) => {
+      if (resource === "me") return { ...identity() };
+      if (resource === "jobs") {
+        if (org === "beta") return beta;
+        if (fail) throw new Error("offline jobs");
+        return [{ id: "alpha-job", created_at: "2026-01-01" }];
+      }
+      return [];
+    });
+  const { result } = renderHook(useCloud);
+  await waitFor(() => expect(result.current.jobs[0]?.id).toBe("alpha-job"));
+  read.mockClear();
+  await act(() => result.current.reconnect());
+  expect(read.mock.calls.map(([resource]) => resource)).toEqual(["me"]);
+  expect(result.current.jobs[0]?.id).toBe("alpha-job");
+
+  fail = true;
+  await act(() => result.current.refresh(["jobs"]));
+  expect(result.current.states.jobs).toEqual({
+    loading: false,
+    ready: true,
+    error: "Error: offline jobs",
+  });
+  expect(result.current.jobs[0]?.id).toBe("alpha-job");
+
+  act(() => result.current.setOrg("beta"));
+  expect(result.current.jobs).toEqual([]);
+  expect(result.current.states.jobs?.loading).toBe(true);
+  await act(async () => betaJobs([]));
+  expect(result.current.states.jobs).toEqual({
+    loading: false,
+    ready: true,
+    error: "",
+  });
+});
+
+it("refreshes organization resources once when a linked identity is accepted", async () => {
+  const read = vi
+    .mocked(desktop.readCloud)
+    .mockImplementation(async (resource) =>
+      resource === "me" ? identity() : [],
+    );
+  const { result } = renderHook(useCloud);
+  await waitFor(() => expect(result.current.states.jobs?.ready).toBe(true));
+  read.mockClear();
+  act(() =>
+    result.current.acceptGitHubLink({
+      ...result.current.me!,
+      identities: ["https://github.com"],
+    }),
+  );
+  expect(result.current.me?.identities).toEqual(["https://github.com"]);
+  await waitFor(() => expect(result.current.states.jobs?.loading).toBe(false));
+  expect(read.mock.calls.map(([resource]) => resource).sort()).toEqual([
+    "installations",
+    "jobs",
+    "limits",
+    "tools",
+  ]);
+});

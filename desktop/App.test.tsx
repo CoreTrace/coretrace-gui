@@ -115,6 +115,11 @@ vi.mock("./bridge", () => ({
   native: true,
   desktop: {
     status: vi.fn(),
+    readCloud: vi.fn(),
+    login: vi.fn(),
+    pollLogin: vi.fn(),
+    cancelLogin: vi.fn(),
+    startCloudRun: vi.fn(),
     restoreSession: vi.fn(),
     checkUpdate: vi.fn(),
     downloadUpdate: vi.fn(),
@@ -164,7 +169,10 @@ beforeEach(() => {
     installedVersion: null,
     received: null,
   });
-  vi.mocked(desktop.probeTools).mockResolvedValue([]);
+  vi.mocked(desktop.probeTools).mockResolvedValue([
+    { name: "cppcheck", found: true },
+  ]);
+  vi.mocked(desktop.cancelLogin).mockResolvedValue(undefined);
   vi.mocked(desktop.analyseLocalFolder).mockResolvedValue({
     runId: "1",
     exitCode: 0,
@@ -654,4 +662,62 @@ it("opens a finding in its producing workspace and preserves the report on failu
   expect(
     screen.getByRole("button", { name: "Ouvrir le résultat de beta" }),
   ).toBeDefined();
+});
+
+it("returns from device sign-in to the same cloud launch before sending any files", async () => {
+  vi.mocked(desktop.status)
+    .mockResolvedValueOnce({
+      signedIn: false,
+      baseUrl: "https://api.coretrace.fr/v1",
+    })
+    .mockResolvedValueOnce({
+      signedIn: true,
+      baseUrl: "https://api.coretrace.fr/v1",
+    });
+  vi.mocked(desktop.readCloud).mockImplementation(async (resource) =>
+    resource === "me"
+      ? {
+          principal: { kind: "user" },
+          orgs: [{ id: "org", slug: "alpha-cloud" }],
+        }
+      : [],
+  );
+  vi.mocked(desktop.login).mockResolvedValue({
+    userCode: "XXXX-XXXX",
+    verificationUri: "https://example.test/verify",
+    interval: 1,
+    expiresIn: 60,
+  });
+  vi.mocked(desktop.pollLogin).mockResolvedValueOnce(true);
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await openWorkspaceA(user);
+  await user.click(screen.getByText("Lancer l’analyse sur ce fichier"));
+  let launch = await screen.findByRole("dialog", { name: "Analyser alpha ?" });
+  expect(launch.textContent).toContain("/work/alpha");
+  await user.click(
+    within(launch).getByRole("button", { name: "Se connecter à CoreTrace" }),
+  );
+  expect(screen.queryByRole("dialog", { name: "Analyser alpha ?" })).toBeNull();
+  expect(
+    screen.getByRole("dialog", { name: "Connexion à CoreTrace" }),
+  ).toBeDefined();
+  launch = await screen.findByRole(
+    "dialog",
+    { name: "Analyser alpha ?" },
+    { timeout: 3000 },
+  );
+  expect(launch.textContent).toContain("main.c");
+  expect(
+    within(launch).getByRole("button", {
+      name: /calculer le devis.*alpha-cloud/,
+    }),
+  ).toBeDefined();
+  expect(launch.textContent).toContain("Vous confirmez les CTU");
+  expect(desktop.startCloudRun).not.toHaveBeenCalled();
+  expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
 });
