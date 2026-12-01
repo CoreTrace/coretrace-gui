@@ -887,11 +887,7 @@ impl ReportPreview {
         };
         self.parsed = true;
         for item in values {
-            if sarif
-                && !item["results"]
-                    .as_array()
-                    .is_some_and(|rows| !rows.is_empty())
-            {
+            if sarif && item["results"].as_array().is_none_or(Vec::is_empty) {
                 continue;
             }
             let item = item.to_string();
