@@ -13,6 +13,7 @@ import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
 import "monaco-editor/esm/vs/basic-languages/monaco.contribution";
 // editor.api ships no features: without this Ctrl+F opens nothing.
 import "monaco-editor/esm/vs/editor/contrib/find/browser/findController";
+import "monaco-editor/esm/vs/editor/contrib/toggleTabFocusMode/browser/toggleTabFocusMode";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import {
   ChevronDown,
@@ -1019,6 +1020,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 theme="vs-dark"
                 onMount={mounted}
                 options={{
+                  ariaLabel: `Éditeur de ${tab.path}. ${navigator.userAgent.includes("Macintosh") ? "Ctrl+Maj+M" : "Ctrl+M"} pour déplacer le focus avec Tab.`,
                   automaticLayout: true,
                   fontSize: 13,
                   fontFamily: "'Cascadia Code', 'Consolas', monospace",
