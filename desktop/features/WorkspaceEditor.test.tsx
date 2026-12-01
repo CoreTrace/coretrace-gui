@@ -84,7 +84,7 @@ vi.mock("@monaco-editor/react", () => ({
     useEffect(() => {
       onMount(
         {
-          addCommand() {},
+          focus() {},
           getModel: () => models.get(currentPath.current),
           onDidChangeModel: (listener: () => void) => {
             modelChanged.current = listener;
@@ -120,8 +120,6 @@ vi.mock("@monaco-editor/react", () => ({
 vi.mock("monaco-editor/esm/vs/editor/editor.api", () => ({
   Uri: { parse: (uri: string) => uri },
   editor: { getModel: (uri: string) => models.get(uri) },
-  KeyMod: { CtrlCmd: 1 },
-  KeyCode: { KeyS: 2, KeyP: 4 },
 }));
 vi.mock("monaco-editor/esm/vs/basic-languages/monaco.contribution", () => ({}));
 vi.mock("monaco-editor/esm/vs/editor/editor.worker?worker", () => ({
@@ -131,6 +129,7 @@ afterEach(cleanup);
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute("open", "");
+    this.querySelector("button")?.focus();
   };
   HTMLDialogElement.prototype.close = function () {
     this.removeAttribute("open");
@@ -205,6 +204,58 @@ it("updates dirtiness without reading full text on each edit", async () => {
   });
   expect(reads).not.toHaveBeenCalled();
   expect(dirty.mock.calls).toEqual([[false], [true]]);
+});
+
+it("routes the save shortcut to the visible root after switching back", async () => {
+  vi.mocked(desktop.save).mockImplementation(async (_id, _path, content) => ({
+    content,
+    revision: "saved",
+  }));
+  function roots(visible: string) {
+    return (
+      <ConfirmProvider>
+        {["a", "b"].map((id) => (
+          <div key={id} hidden={id !== visible}>
+            <WorkspaceEditor
+              workspace={{ id, name: id, path: `C:/${id}` }}
+              restore={{ paths: ["main.ts"], active: "main.ts" }}
+              visible={id === visible}
+              dirtyChanged={vi.fn()}
+              run={vi.fn()}
+              busy={false}
+              notify={vi.fn()}
+            />
+          </div>
+        ))}
+      </ConfirmProvider>
+    );
+  }
+  const { rerender } = render(roots("a"));
+  let buffer = await screen.findByRole("textbox", { name: "Editor buffer" });
+  fireEvent.change(buffer, { target: { value: "draft a" } });
+  rerender(roots("b"));
+  buffer = await screen.findByRole("textbox", { name: "Editor buffer" });
+  fireEvent.change(buffer, { target: { value: "draft b" } });
+  fireEvent.keyDown(buffer, { key: "s", ctrlKey: true });
+  await waitFor(() =>
+    expect(desktop.save).toHaveBeenCalledWith(
+      "b",
+      "main.ts",
+      "draft b",
+      "revision-1",
+    ),
+  );
+  rerender(roots("a"));
+  buffer = await screen.findByRole("textbox", { name: "Editor buffer" });
+  fireEvent.keyDown(buffer, { key: "s", ctrlKey: true });
+  await waitFor(() =>
+    expect(desktop.save).toHaveBeenCalledWith(
+      "a",
+      "main.ts",
+      "draft a",
+      "revision-1",
+    ),
+  );
 });
 
 it("keeps a conflicted draft and respects cancelling a dirty-tab close", async () => {
@@ -485,6 +536,7 @@ it("announces and opens the 40th option by keyboard, then accepts a direct path"
   const user = userEvent.setup();
   fireEvent.keyDown(window, { key: "p", ctrlKey: true });
   const input = screen.getByRole("combobox", { name: "Nom du fichier" });
+  expect(document.activeElement).toBe(input);
   await screen.findByRole("option", { name: /file-40\.ts/ });
   await user.keyboard("{ArrowDown>39}");
   const active = document.getElementById(

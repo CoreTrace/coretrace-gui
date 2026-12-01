@@ -415,6 +415,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     > | null>(null);
     const quickId = useId();
     const activeOption = useRef<HTMLButtonElement>(null);
+    const quickInput = useRef<HTMLInputElement>(null);
+    const quickReturnFocus = useRef<HTMLElement | null>(null);
+    const pendingFocus = useRef<string | null>(null);
     const [query, setQuery] = useState("");
     const [cursor, setCursor] = useState(0);
     const rootRef = useRef<HTMLDivElement>(null);
@@ -442,10 +445,22 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       callbacks.current.dirtyChanged(dirty);
     }, [dirty]);
     const openQuick = () => {
+      if (quickOpen) return;
+      quickReturnFocus.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
       setQuery("");
       setCursor(0);
       setIndexError("");
       setQuickOpen(true);
+    };
+    useEffect(() => {
+      if (quickOpen && visible) quickInput.current?.focus();
+    }, [quickOpen, visible]);
+    const dismissQuick = () => {
+      setQuickOpen(false);
+      requestAnimationFrame(() => quickReturnFocus.current?.focus());
     };
     useEffect(() => {
       if (!quickOpen || allFiles !== null || indexError) return;
@@ -505,9 +520,22 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       activeOption.current?.scrollIntoView?.({ block: "nearest" });
     }, [cursor, matches]);
     const directPath = query.trim().replaceAll("\\", "/");
+    const focusEditor = (path: string) => {
+      const instance = editor.current;
+      if (!instance || instance.getModel() !== getModel(path)) return;
+      instance.focus();
+      pendingFocus.current = null;
+    };
     const chooseQuick = (path: string) => {
+      pendingFocus.current = path;
       setQuickOpen(false);
-      void open(path).catch((e) => notify(errorMessage(e)));
+      void open(path)
+        .then(() => requestAnimationFrame(() => focusEditor(path)))
+        .catch((e) => {
+          pendingFocus.current = null;
+          quickReturnFocus.current?.focus();
+          notify(errorMessage(e));
+        });
     };
     const reveal = (path: string, line: number) => {
       const instance = editor.current;
@@ -692,8 +720,6 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
         setRecovering(false);
       }
     };
-    const saveRef = useRef(save);
-    saveRef.current = save;
     const activePath = useRef(active);
     activePath.current = active;
     const trackModel = (instance: monaco.editor.IStandaloneCodeEditor) => {
@@ -731,16 +757,11 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     const mounted: OnMount = (instance) => {
       editor.current = instance;
       trackModel(instance);
-      instance.addCommand(
-        monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
-        () => void saveRef.current(),
-      );
-      instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () =>
-        openQuickRef.current(),
-      );
       if (visible && pendingLine.current) {
         reveal(activePath.current, pendingLine.current);
       }
+      if (visible && pendingFocus.current === activePath.current)
+        focusEditor(activePath.current);
     };
     const close = async (path: string) => {
       const closing = tabs.find((t) => t.path === path);
@@ -776,6 +797,18 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       <div
         className={`ide ${explorerOpen ? "" : "explorer-closed"}`}
         ref={rootRef}
+        onKeyDownCapture={(event) => {
+          if (
+            !visible ||
+            !(event.ctrlKey || event.metaKey) ||
+            event.altKey ||
+            event.key.toLowerCase() !== "s"
+          )
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          void save();
+        }}
       >
         <aside
           className="file-explorer"
@@ -1051,12 +1084,11 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           </Dialog>
         )}
         {quickOpen && visible && (
-          <Dialog title="Ouvrir un fichier" close={() => setQuickOpen(false)}>
+          <Dialog title="Ouvrir un fichier" close={dismissQuick}>
             <label className="search">
               <Search size={15} />
               <input
-                // biome-ignore lint/a11y/noAutofocus: the dialog exists to be typed into
-                autoFocus
+                ref={quickInput}
                 role="combobox"
                 aria-label="Nom du fichier"
                 aria-controls={quickId}
@@ -1094,11 +1126,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   onClick={() => {
                     setQuery("");
                     setCursor(0);
-                    rootRef.current
-                      ?.querySelector<HTMLInputElement>(
-                        '[aria-label="Nom du fichier"]',
-                      )
-                      ?.focus();
+                    quickInput.current?.focus();
                   }}
                 >
                   Effacer
@@ -1140,6 +1168,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                     ref={i === cursor ? activeOption : undefined}
                     tabIndex={-1}
                     role="option"
+                    aria-label={path}
                     aria-selected={i === cursor}
                     className={i === cursor ? "selected" : ""}
                     onMouseEnter={() => setCursor(i)}
