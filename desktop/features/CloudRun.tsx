@@ -123,29 +123,33 @@ export function CloudRun({
           )}
         </p>
       )}
-      {phase.phase === "failed" && (
+      {(phase.phase === "failed" || phase.phase === "rejected") && (
         <p role="alert" className="error">
-          {phase.reason}
+          {phase.phase === "failed" ? phase.reason : describe(phase, 0)}
           {retryLocally && (
             <button onClick={retryLocally}>Réessayer sur cette machine</button>
           )}
         </p>
       )}
-      {phase.phase === "cancelled" && (
+      {phase.phase === "detached" && (
         <p role="status">
-          Analyse annulée.{" "}
-          {phase.spent
-            ? "Elle avait déjà été lancée : les CTU réservés suivent les règles de la plateforme."
-            : "Aucun CTU n’a été débité."}
+          {describe(phase, 0)}
+          {openResult && (
+            <button onClick={() => openResult(phase.job)}>
+              Voir le statut
+            </button>
+          )}
         </p>
       )}
+      {phase.phase === "cancelled" && <p role="status">{describe(phase, 0)}</p>}
 
-      {(active(phase) || phase.phase === "quoted") && (
-        <button disabled={phase.phase === "quoted" && busy} onClick={stop}>
-          <XCircle size={15} />
-          {phase.phase === "quoted" ? "Refuser" : "Annuler"}
-        </button>
-      )}
+      {(active(phase) || phase.phase === "quoted") &&
+        phase.phase !== "stop_requested" && (
+          <button disabled={phase.phase === "quoted" && busy} onClick={stop}>
+            <XCircle size={15} />
+            {phase.phase === "quoted" ? "Refuser" : "Annuler"}
+          </button>
+        )}
     </section>
   );
 }

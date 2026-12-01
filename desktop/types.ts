@@ -85,7 +85,7 @@ export type Page =
 export type CloudPhase =
   | { phase: "idle" }
   | { phase: "packing"; files: number; bytes: number }
-  | { phase: "uploading"; files: number; total: number }
+  | { phase: "uploading"; files: number; total: number; transferred: number }
   | { phase: "verifying" }
   | { phase: "quoting" }
   | {
@@ -97,6 +97,9 @@ export type CloudPhase =
     }
   | { phase: "expired"; job: string; org: string }
   | { phase: "running"; job: string }
+  | { phase: "stop_requested" }
   | { phase: "done"; job: string }
   | { phase: "failed"; reason: string }
+  | { phase: "rejected"; job: string; reason: string }
+  | { phase: "detached"; job: string; reason: string }
   | { phase: "cancelled"; spent: boolean };

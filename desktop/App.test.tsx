@@ -78,6 +78,7 @@ vi.mock("./bridge", () => ({
     installUpdate: vi.fn(),
     cloudRunStatus: vi.fn(),
     confirmCloudRun: vi.fn(),
+    cancelCloudRun: vi.fn(),
     chooseWorkspace: vi.fn(),
     closeWorkspace: vi.fn(),
     cancelLocal: vi.fn(),
@@ -458,4 +459,46 @@ it("shows the reviewed quote in the global toast and dismisses its expiry notice
   expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Fermer le message" }));
   expect(expired.isConnected).toBe(false);
+});
+
+it("can stop a cloud run from the footer while confirmation is pending", async () => {
+  const status = vi.mocked(desktop.cloudRunStatus);
+  status.mockResolvedValue({
+    phase: "quoted",
+    org: "quote-org",
+    job: "job-42",
+    ctu: 3,
+    deadline: null,
+  });
+  let finishConfirmation = () => {};
+  vi.mocked(desktop.confirmCloudRun).mockReturnValue(
+    new Promise((resolve) => {
+      finishConfirmation = resolve;
+    }),
+  );
+  vi.mocked(desktop.cancelCloudRun).mockImplementation(async () => {
+    status.mockResolvedValue({ phase: "stop_requested" });
+  });
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Lancer l’analyse" }),
+  );
+  status.mockResolvedValue({ phase: "running", job: "job-42" });
+  const stop = await screen.findByRole(
+    "button",
+    { name: "Annuler" },
+    { timeout: 2500 },
+  );
+  await user.click(stop);
+  expect(desktop.cancelCloudRun).toHaveBeenCalledWith(undefined);
+  expect(await screen.findByText("Arrêt demandé…")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Annuler" })).toBeNull();
+  status.mockResolvedValue({ phase: "cancelled", spent: true });
+  await act(async () => finishConfirmation());
+  expect(await screen.findByText(/Analyse annulée/)).toBeDefined();
 });

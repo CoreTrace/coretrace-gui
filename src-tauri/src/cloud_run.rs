@@ -2,6 +2,7 @@ use crate::cloud::Cloud;
 use crate::pack::{pack, Packed};
 use crate::workspace::{root, WorkspaceState};
 use chrono::{DateTime, Utc};
+use futures_util::stream;
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::{io::AsyncReadExt, sync::Notify};
 
 /// Where a cloud run has got to. The frontend polls this; the desktop pushes no
 /// Tauri events anywhere and this is not the place to start.
@@ -23,6 +25,7 @@ pub enum Phase {
     Uploading {
         files: usize,
         total: u64,
+        transferred: u64,
     },
     Verifying,
     Quoting,
@@ -39,10 +42,20 @@ pub enum Phase {
     Running {
         job: String,
     },
+    #[serde(rename = "stop_requested")]
+    StopRequested,
     Done {
         job: String,
     },
     Failed {
+        reason: String,
+    },
+    Rejected {
+        job: String,
+        reason: String,
+    },
+    Detached {
+        job: String,
         reason: String,
     },
     Cancelled {
@@ -55,6 +68,7 @@ pub enum Phase {
 pub struct RunState {
     running: AtomicBool,
     cancel: Arc<AtomicBool>,
+    stop: Notify,
     confirmed: AtomicBool,
     phase: Arc<Mutex<Option<Phase>>>,
     archive: Mutex<Option<tempfile::TempDir>>,
@@ -76,6 +90,18 @@ impl Drop for Running<'_> {
 impl RunState {
     pub fn phase(&self) -> Phase {
         let phase = self.phase.lock().unwrap().clone().unwrap_or(Phase::Idle);
+        if self.cancelled()
+            && matches!(
+                phase,
+                Phase::Packing { .. }
+                    | Phase::Uploading { .. }
+                    | Phase::Verifying
+                    | Phase::Quoting
+                    | Phase::Running { .. }
+            )
+        {
+            return Phase::StopRequested;
+        }
         match phase {
             Phase::Quoted {
                 job,
@@ -89,6 +115,15 @@ impl RunState {
 
     fn set(&self, phase: Phase) {
         *self.phase.lock().unwrap() = Some(phase);
+    }
+
+    fn offer_quote(&self, quote: Phase) -> bool {
+        let mut phase = self.phase.lock().unwrap();
+        if self.cancelled() {
+            return false;
+        }
+        *phase = Some(quote);
+        true
     }
 
     /// Takes the run, or says why it cannot. The words match the ones a local
@@ -112,11 +147,28 @@ impl RunState {
     }
 
     pub fn request_cancel(&self) {
+        let _phase = self.phase.lock().unwrap();
         self.cancel.store(true, Ordering::Release);
+        self.stop.notify_waiters();
     }
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
+    }
+
+    fn check_cancelled(&self) -> Result<(), String> {
+        if self.cancelled() {
+            Err("Cancelled".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn wait_for_cancel(&self) {
+        let stop = self.stop.notified();
+        if !self.cancelled() {
+            stop.await;
+        }
     }
 
     /// True once the confirmation has been posted, which is the moment CTU can
@@ -141,8 +193,14 @@ pub(crate) async fn upload(
     cloud: &Cloud,
     org: &str,
     packed: &Packed,
-    state: Option<&RunState>,
+    state: &RunState,
 ) -> Result<String, String> {
+    state.check_cancelled()?;
+    state.set(Phase::Uploading {
+        files: packed.files,
+        total: packed.size,
+        transferred: 0,
+    });
     let authorised = cloud
         .request(
             Method::POST,
@@ -184,19 +242,47 @@ pub(crate) async fn upload(
             "L’adresse d’envoi doit utiliser HTTPS et ne contenir aucun identifiant.".into(),
         );
     }
+    state.check_cancelled()?;
     let archive = tokio::fs::File::open(&packed.path)
         .await
         .map_err(|e| format!("Cannot read the archive: {e}"))?;
-    let response = cloud
-        .http()
-        .await
+    let progress = Arc::clone(&state.phase);
+    let files = packed.files;
+    let total = packed.size;
+    let chunks = stream::try_unfold(
+        (archive, progress, 0),
+        move |(mut archive, progress, transferred)| async move {
+            let mut chunk = vec![0; 64 * 1024];
+            let count = archive.read(&mut chunk).await?;
+            if count == 0 {
+                return Ok::<_, std::io::Error>(None);
+            }
+            chunk.truncate(count);
+            let transferred = transferred + count as u64;
+            let mut phase = progress.lock().unwrap();
+            if matches!(phase.as_ref(), Some(Phase::Uploading { .. })) {
+                *phase = Some(Phase::Uploading {
+                    files,
+                    total,
+                    transferred,
+                });
+            }
+            drop(phase);
+            Ok(Some((chunk, (archive, progress, transferred))))
+        },
+    );
+    let client = cloud.http().await;
+    let put = client
         .put(put_url)
         .header("Content-Type", "application/zstd")
         .header("Content-Length", packed.size)
-        .body(reqwest::Body::from(archive))
-        .send()
-        .await
-        .map_err(|e| format!("The upload did not complete: {}", e.without_url()))?;
+        .body(reqwest::Body::wrap_stream(chunks))
+        .send();
+    let response = tokio::select! {
+        biased;
+        _ = state.wait_for_cancel() => return Err("Cancelled".into()),
+        response = put => response.map_err(|e| format!("The upload did not complete: {}", e.without_url()))?,
+    };
     if !response.status().is_success() {
         return Err(format!(
             "The upload was refused (HTTP {}).",
@@ -204,6 +290,8 @@ pub(crate) async fn upload(
         ));
     }
 
+    state.check_cancelled()?;
+    state.set(Phase::Verifying);
     cloud
         .request(
             Method::POST,
@@ -215,10 +303,8 @@ pub(crate) async fn upload(
 
     // The bytes have gone; what follows is the platform checking them, and
     // saying "sending" through that reads as a stalled upload.
-    if let Some(state) = state {
-        state.set(Phase::Verifying);
-    }
     for _ in 0..120 {
+        state.check_cancelled()?;
         let status = cloud
             .request(
                 Method::GET,
@@ -227,6 +313,7 @@ pub(crate) async fn upload(
                 None,
             )
             .await?;
+        state.check_cancelled()?;
         // The platform's states are authorized, completed, verified, rejected
         // and expired; an input id appears once it is verified.
         match status["state"].as_str().unwrap_or_default() {
@@ -244,7 +331,12 @@ pub(crate) async fn upload(
                     .unwrap_or("The upload was rejected.")
                     .to_owned());
             }
-            _ => tokio::time::sleep(Duration::from_secs(1)).await,
+            _ => {
+                tokio::select! {
+                    _ = state.wait_for_cancel() => return Err("Cancelled".into()),
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                }
+            }
         }
     }
     Err("The platform did not finish verifying the upload.".into())
@@ -259,19 +351,21 @@ pub(crate) async fn start(
     org: &str,
     tools: Vec<String>,
 ) -> Result<(), String> {
-    let outcome = run_until_quote(state, cloud, root, org, tools).await;
-    if let Err(reason) = &outcome {
-        if reason == "Cancelled" {
+    match run_until_quote(state, cloud, root, org, tools).await {
+        Err(reason) if reason == "Cancelled" || state.cancelled() => {
             state.set(Phase::Cancelled {
                 spent: state.spent(),
             });
-        } else {
+            Ok(())
+        }
+        Err(reason) => {
             state.set(Phase::Failed {
                 reason: reason.clone(),
             });
+            Err(reason)
         }
+        ok => ok,
     }
-    outcome
 }
 
 async fn run_until_quote(
@@ -297,18 +391,10 @@ async fn run_until_quote(
     .map_err(|error| error.to_string())??;
     *state.archive.lock().unwrap() = Some(dir);
 
-    if state.cancelled() {
-        return Err("Cancelled".into());
-    }
-    state.set(Phase::Uploading {
-        files: packed.files,
-        total: packed.size,
-    });
-    let input = upload(cloud, org, &packed, Some(state)).await?;
+    state.check_cancelled()?;
+    let input = upload(cloud, org, &packed, state).await?;
 
-    if state.cancelled() {
-        return Err("Cancelled".into());
-    }
+    state.check_cancelled()?;
     // The platform sees an upload, not a project. Naming the folder is the only
     // way a history of uploads can say what each one was.
     let label = root
@@ -336,35 +422,86 @@ async fn run_until_quote(
     // parks at awaiting_confirmation carrying its quote. Reading the cost off
     // the creation answer showed zero and invited approval of a real charge.
     state.set(Phase::Quoting);
+    let path = format!("/jobs/{id}");
     for _ in 0..150 {
         if state.cancelled() {
-            return Err("Cancelled".into());
+            return cancel_job(state, cloud, org, &id).await;
         }
-        let job = cloud
-            .request(Method::GET, &format!("/jobs/{id}"), Some(org), None)
-            .await?;
+        let job = match cloud.request(Method::GET, &path, Some(org), None).await {
+            Ok(job) => job,
+            Err(_) if state.cancelled() => return cancel_job(state, cloud, org, &id).await,
+            Err(reason) => return detach(state, &id, reason),
+        };
+        if terminal_job(state, &id, &job) {
+            return Ok(());
+        }
         match job["status"].as_str().unwrap_or_default() {
             "awaiting_confirmation" => {
-                if state.cancelled() {
-                    return Err("Cancelled".into());
+                let quote = parse_quote(&job, id.clone(), org)?;
+                if state.offer_quote(quote) {
+                    return Ok(());
                 }
-                state.set(parse_quote(&job, id, org)?);
-                return Ok(());
+                return cancel_job(state, cloud, org, &id).await;
             }
-            "rejected" => {
-                return Err(job["rejection_reason"]
-                    .as_str()
-                    .unwrap_or("The platform refused the analysis.")
-                    .to_owned())
+            _ => {
+                tokio::select! {
+                    _ = state.wait_for_cancel() => {},
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+                }
             }
-            "completed" | "cancelled" => {
-                state.set(Phase::Done { job: id });
-                return Ok(());
-            }
-            _ => tokio::time::sleep(Duration::from_secs(2)).await,
         }
     }
-    Err("The platform has not priced this analysis yet.".into())
+    detach(
+        state,
+        &id,
+        "The platform has not priced this analysis yet.".into(),
+    )
+}
+
+fn terminal_job(state: &RunState, id: &str, job: &Value) -> bool {
+    let phase = match job["status"].as_str() {
+        Some("completed") => Phase::Done { job: id.into() },
+        Some("rejected") => Phase::Rejected {
+            job: id.into(),
+            reason: job["rejection_reason"]
+                .as_str()
+                .unwrap_or("The platform refused the analysis.")
+                .to_owned(),
+        },
+        Some("cancelled") => Phase::Cancelled {
+            spent: state.spent(),
+        },
+        _ => return false,
+    };
+    state.set(phase);
+    true
+}
+
+fn detach(state: &RunState, id: &str, reason: String) -> Result<(), String> {
+    state.set(Phase::Detached {
+        job: id.into(),
+        reason,
+    });
+    Ok(())
+}
+
+async fn cancel_job(state: &RunState, cloud: &Cloud, org: &str, id: &str) -> Result<(), String> {
+    match cloud
+        .request(Method::POST, &format!("/jobs/{id}/cancel"), Some(org), None)
+        .await
+    {
+        Ok(_) => state.set(Phase::Cancelled {
+            spent: state.spent(),
+        }),
+        Err(reason) => match cloud
+            .request(Method::GET, &format!("/jobs/{id}"), Some(org), None)
+            .await
+        {
+            Ok(job) if terminal_job(state, id, &job) => {}
+            _ => return detach(state, id, reason),
+        },
+    }
+    Ok(())
 }
 
 fn parse_quote(job: &Value, id: String, org: &str) -> Result<Phase, String> {
@@ -401,71 +538,88 @@ pub(crate) async fn confirm(
 ) -> Result<(), String> {
     state.acquire()?;
     let _running = Running(state);
-    let (id, org) = match state.phase() {
-        Phase::Quoted { job, org, .. } if job == reviewed_job => (job, org),
+    let quote = state.phase();
+    let (id, org) = match &quote {
+        Phase::Quoted { job, org, .. } if job == reviewed_job => (job.as_str(), org.as_str()),
         Phase::Expired { .. } => return Err("Le devis a expiré. Relancez l’analyse.".into()),
         _ => return Err("Ce devis n’est plus disponible.".into()),
     };
-    if state.cancelled() {
-        return Err("Cancelled".into());
-    }
-    state.set(Phase::Running { job: id.clone() });
+    state.check_cancelled()?;
+    state.set(Phase::Running { job: id.into() });
     if let Err(reason) = cloud
         .request(
             Method::POST,
             &format!("/jobs/{id}/confirm"),
-            Some(&org),
+            Some(org),
             None,
         )
         .await
     {
-        state.set(Phase::Failed {
-            reason: reason.clone(),
-        });
-        return Err(reason);
+        let job = match cloud
+            .request(Method::GET, &format!("/jobs/{id}"), Some(org), None)
+            .await
+        {
+            Ok(job) => job,
+            Err(_) => return detach(state, id, reason),
+        };
+        if job["status"] == "awaiting_confirmation" {
+            if state.cancelled() {
+                return cancel_job(state, cloud, org, id).await;
+            }
+            state.set(quote);
+            return Err(reason);
+        }
+        if terminal_job(state, id, &job) {
+            return Ok(());
+        }
+        if !matches!(
+            job["status"].as_str(),
+            Some("queued" | "running" | "finalizing")
+        ) {
+            return detach(state, id, reason);
+        }
     }
     state.confirmed.store(true, Ordering::Release);
 
-    let outcome = follow_confirmed_job(state, cloud, &org, id).await;
-    if let Err(reason) = &outcome {
-        if matches!(state.phase(), Phase::Running { .. }) {
-            state.set(Phase::Failed {
-                reason: reason.clone(),
-            });
-        }
-    }
-    outcome
+    follow_confirmed_job(state, cloud, org, id).await
 }
 
 async fn follow_confirmed_job(
     state: &RunState,
     cloud: &Cloud,
     org: &str,
-    id: String,
+    id: &str,
 ) -> Result<(), String> {
+    let path = format!("/jobs/{id}");
+    let mut consecutive_errors = 0;
     for _ in 0..900 {
         if state.cancelled() {
-            let _ = cloud
-                .request(Method::POST, &format!("/jobs/{id}/cancel"), Some(org), None)
-                .await;
-            state.set(Phase::Cancelled { spent: true });
-            return Err("Cancelled".into());
+            return cancel_job(state, cloud, org, id).await;
         }
-        let job = cloud
-            .request(Method::GET, &format!("/jobs/{id}"), Some(org), None)
-            .await?;
-        // The statuses are preparing_input, quoting, awaiting_confirmation,
-        // queued, running, finalizing, completed, rejected and cancelled.
-        // "failed" is a conclusion, not a status, and "succeeded" is neither.
-        match job["status"].as_str().unwrap_or_default() {
-            "completed" | "rejected" | "cancelled" => {
-                state.set(Phase::Done { job: id });
-                return Ok(());
+        match cloud.request(Method::GET, &path, Some(org), None).await {
+            Ok(job) => {
+                if terminal_job(state, id, &job) {
+                    return Ok(());
+                }
+                consecutive_errors = 0;
             }
-            _ => tokio::time::sleep(Duration::from_secs(2)).await,
+            Err(reason) => {
+                consecutive_errors += 1;
+                if consecutive_errors == 3 && !state.cancelled() {
+                    return detach(state, id, reason);
+                }
+            }
+        }
+        tokio::select! {
+            _ = state.wait_for_cancel() => {},
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {},
         }
     }
-    Err("The analysis is taking longer than expected; it is still running in the cloud.".into())
+    detach(
+        state,
+        id,
+        "The analysis is taking longer than expected.".into(),
+    )
 }
 
 #[tauri::command]
@@ -507,22 +661,16 @@ pub(crate) async fn refuse(
     cloud: &Cloud,
     reviewed_job: &str,
 ) -> Result<(), String> {
+    state.acquire()?;
+    let _running = Running(state);
     let Phase::Quoted { job, org, .. } = state.phase() else {
         return Ok(());
     };
     if job != reviewed_job {
         return Ok(());
     }
-    cloud
-        .request(
-            Method::POST,
-            &format!("/jobs/{job}/cancel"),
-            Some(&org),
-            None,
-        )
-        .await?;
-    state.set(Phase::Cancelled { spent: false });
-    Ok(())
+    state.set(Phase::StopRequested);
+    cancel_job(state, cloud, &org, &job).await
 }
 
 #[tauri::command]
@@ -535,6 +683,9 @@ pub async fn cloud_run_cancel(
         return refuse(&run, &cloud, &job).await;
     }
     run.request_cancel();
+    if let Phase::Quoted { job, .. } = run.phase() {
+        return refuse(&run, &cloud, &job).await;
+    }
     Ok(())
 }
 
@@ -633,6 +784,18 @@ mod tests {
             }
             out
         }
+        async fn wait_for_path(&self, expected: &str) {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if self.paths.try_recv().is_ok_and(|path| path == expected) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
     }
 
     fn workspace() -> (tempfile::TempDir, PathBuf) {
@@ -659,7 +822,9 @@ mod tests {
             (200, READY),
         ]);
         let (_dir, packed) = tiny_archive();
-        let input = upload(&stub.cloud(), "alpha", &packed, None).await.unwrap();
+        let input = upload(&stub.cloud(), "alpha", &packed, &RunState::default())
+            .await
+            .unwrap();
         assert_eq!(input, "in-1");
         assert_eq!(
             stub.seen(),
@@ -686,22 +851,64 @@ mod tests {
         );
         let (_dir, packed) = tiny_archive();
         let cloud = stub.cloud();
+        let state = RunState::default();
         let inspect = async {
-            tokio::time::timeout(Duration::from_secs(3), async {
-                loop {
-                    if stub.paths.try_recv().is_ok_and(|path| path == "/put") {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .unwrap();
+            stub.wait_for_path("/put").await;
             assert!(cloud.0.try_lock().is_ok());
             release.send(()).unwrap();
         };
-        let (input, ()) = tokio::join!(upload(&cloud, "alpha", &packed, None), inspect);
+        let (input, ()) = tokio::join!(upload(&cloud, "alpha", &packed, &state), inspect);
         assert_eq!(input.unwrap(), "in-1");
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_an_upload_and_shows_transferred_bytes() {
+        let (release, gate) = mpsc::channel();
+        let stub =
+            stub_platform_with_put_gate(vec![(201, UPLOAD_AUTHORISED), (200, "")], Some(gate));
+        let (_dir, packed) = tiny_archive();
+        let cloud = stub.cloud();
+        let state = RunState::default();
+        let stop = async {
+            stub.wait_for_path("/put").await;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while !matches!(state.phase(), Phase::Uploading { transferred, .. } if transferred == packed.size) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }).await.unwrap();
+            state.request_cancel();
+            assert_eq!(state.phase(), Phase::StopRequested);
+        };
+        let (result, ()) = tokio::join!(upload(&cloud, "alpha", &packed, &state), stop);
+        assert_eq!(result.unwrap_err(), "Cancelled");
+        release.send(()).unwrap();
+        assert!(
+            stub.seen().is_empty(),
+            "the interrupted transfer was not finalized"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_verification_does_not_create_a_job() {
+        let stub = stub_platform(vec![
+            (201, UPLOAD_AUTHORISED),
+            (200, ""),
+            (202, VERIFYING),
+            (200, VERIFYING),
+        ]);
+        let (_dir, root) = workspace();
+        let cloud = stub.cloud();
+        let state = RunState::default();
+        let stop = async {
+            stub.wait_for_path("/v1/uploads/u1").await;
+            assert_eq!(state.phase(), Phase::Verifying);
+            state.request_cancel();
+            assert_eq!(state.phase(), Phase::StopRequested);
+        };
+        let (result, ()) = tokio::join!(start(&state, &cloud, root, "alpha", vec![]), stop);
+        result.unwrap();
+        assert_eq!(state.phase(), Phase::Cancelled { spent: false });
+        assert!(stub.seen().is_empty());
     }
 
     #[tokio::test]
@@ -720,7 +927,9 @@ mod tests {
             ),
         ]);
         let (_dir, packed) = tiny_archive();
-        let input = upload(&stub.cloud(), "alpha", &packed, None).await.unwrap();
+        let input = upload(&stub.cloud(), "alpha", &packed, &RunState::default())
+            .await
+            .unwrap();
         assert_eq!(input, "in-7");
     }
 
@@ -733,7 +942,7 @@ mod tests {
             (200, r#"{"upload_id":"u1","state":"expired"}"#),
         ]);
         let (_dir, packed) = tiny_archive();
-        let err = upload(&stub.cloud(), "alpha", &packed, None)
+        let err = upload(&stub.cloud(), "alpha", &packed, &RunState::default())
             .await
             .unwrap_err();
         assert!(err.contains("expired"), "err = {err}");
@@ -743,7 +952,7 @@ mod tests {
     async fn an_archive_over_the_authorised_size_is_refused_before_it_travels() {
         let stub = stub_platform(vec![(201, UPLOAD_TINY_LIMIT)]);
         let (_dir, packed) = tiny_archive();
-        let err = upload(&stub.cloud(), "alpha", &packed, None)
+        let err = upload(&stub.cloud(), "alpha", &packed, &RunState::default())
             .await
             .unwrap_err();
         assert!(err.contains("too large"), "err = {err}");
@@ -759,7 +968,7 @@ mod tests {
             (200, REJECTED),
         ]);
         let (_dir, packed) = tiny_archive();
-        let err = upload(&stub.cloud(), "alpha", &packed, None)
+        let err = upload(&stub.cloud(), "alpha", &packed, &RunState::default())
             .await
             .unwrap_err();
         assert!(err.contains("too many files"), "err = {err}");
@@ -941,10 +1150,16 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        let err = start(&state, &stub.cloud(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![])
             .await
-            .unwrap_err();
-        assert!(err.contains("insufficient CTU"), "err = {err}");
+            .unwrap();
+        assert_eq!(
+            state.phase(),
+            Phase::Rejected {
+                job: "job-1".into(),
+                reason: "insufficient CTU".into(),
+            }
+        );
     }
 
     #[tokio::test]
@@ -953,10 +1168,9 @@ mod tests {
         let state = RunState::default();
         let (_dir, root) = workspace();
         state.request_cancel();
-        let err = start(&state, &stub.cloud(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![])
             .await
-            .unwrap_err();
-        assert_eq!(err, "Cancelled");
+            .unwrap();
         assert_eq!(state.phase(), Phase::Cancelled { spent: false });
         assert!(stub.seen().is_empty(), "nothing reached the platform");
     }
@@ -1031,6 +1245,39 @@ mod tests {
         };
         let (result, ()) = tokio::join!(confirm(&state, &cloud, "job-1"), read_quota);
         result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sending_stop_during_execution_requires_a_platform_outcome() {
+        let stub = stub_platform(vec![
+            (200, "{}"),
+            (200, r#"{"status":"running"}"#),
+            (503, r#"{"title":"Connection lost"}"#),
+            (200, r#"{"status":"running"}"#),
+        ]);
+        let state = RunState::default();
+        let cloud = stub.cloud();
+        state.set(parse_quote(&json!({"reserved_ctu": 3}), "job-1".into(), "alpha").unwrap());
+        let stop = async {
+            stub.wait_for_path("/v1/jobs/job-1").await;
+            state.request_cancel();
+            assert_eq!(state.phase(), Phase::StopRequested);
+        };
+        let (result, ()) = tokio::join!(confirm(&state, &cloud, "job-1"), stop);
+        result.unwrap();
+        assert!(
+            matches!(state.phase(), Phase::Detached { job, reason } if job == "job-1" && reason.contains("Connection lost"))
+        );
+        assert_eq!(stub.seen(), vec!["/v1/jobs/job-1/cancel", "/v1/jobs/job-1"]);
+    }
+
+    #[tokio::test]
+    async fn a_remote_cancellation_is_never_a_completed_report() {
+        let stub = stub_platform(vec![(200, "{}"), (200, r#"{"status":"cancelled"}"#)]);
+        let state = RunState::default();
+        state.set(parse_quote(&json!({"reserved_ctu": 3}), "job-1".into(), "alpha").unwrap());
+        confirm(&state, &stub.cloud(), "job-1").await.unwrap();
+        assert_eq!(state.phase(), Phase::Cancelled { spent: true });
     }
 
     #[tokio::test]

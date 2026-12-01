@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { desktop } from "../bridge";
+import type { CloudPhase } from "../types";
 import { CloudRun } from "./CloudRun";
 import { useCloudRun } from "../useCloudRun";
 
@@ -76,12 +77,13 @@ it("shows that a quote expired and allows a new run", async () => {
   expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
 });
 
-it("can be cancelled while it is packing", async () => {
-  vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
-    phase: "packing",
-    files: 12,
-    bytes: 4096,
-  });
+it.each<CloudPhase>([
+  { phase: "packing", files: 12, bytes: 4096 },
+  { phase: "uploading", files: 12, total: 4096, transferred: 2048 },
+  { phase: "verifying" },
+  { phase: "running", job: "job-1" },
+])("can be cancelled from the run panel during $phase", async (phase) => {
+  vi.mocked(desktop.cloudRunStatus).mockResolvedValue(phase);
   show();
   await userEvent.click(await screen.findByRole("button", { name: /Annuler/ }));
   expect(desktop.cancelCloudRun).toHaveBeenCalled();

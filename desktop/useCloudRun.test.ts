@@ -212,8 +212,16 @@ suite("describe", () => {
       "Préparation de l’archive : 40 fichiers (2 Ko) · 3 s",
     );
     expect(
-      describe({ phase: "uploading", files: 40, total: 3 * 1024 * 1024 }, 65),
-    ).toBe("Envoi de 40 fichiers (3.0 Mo) · 1 min 05 s");
+      describe(
+        {
+          phase: "uploading",
+          files: 40,
+          total: 3 * 1024 * 1024,
+          transferred: 1024 * 1024,
+        },
+        65,
+      ),
+    ).toBe("Envoi de 40 fichiers (1.0 Mo sur 3.0 Mo) · 1 min 05 s");
     expect(describe({ phase: "verifying" }, 2)).toBe(
       "Vérification par la plateforme · 2 s",
     );

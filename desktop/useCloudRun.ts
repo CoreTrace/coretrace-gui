@@ -11,7 +11,8 @@ export function running(phase: CloudPhase): boolean {
     phase.phase === "uploading" ||
     phase.phase === "verifying" ||
     phase.phase === "quoting" ||
-    phase.phase === "running"
+    phase.phase === "running" ||
+    phase.phase === "stop_requested"
   );
 }
 
@@ -260,11 +261,13 @@ export function describe(
     case "packing":
       return `Préparation de l’archive : ${phase.files} fichiers (${megabytes(phase.bytes)}) · ${time}`;
     case "uploading":
-      return `Envoi de ${phase.files} fichiers (${megabytes(phase.total)}) · ${time}`;
+      return `Envoi de ${phase.files} fichiers (${phase.transferred ? megabytes(phase.transferred) : "0 Ko"} sur ${megabytes(phase.total)}) · ${time}`;
     case "verifying":
       return `Vérification par la plateforme · ${time}`;
     case "quoting":
       return `Calcul du coût · ${time}`;
+    case "stop_requested":
+      return "Arrêt demandé…";
     case "running": {
       const base = `Analyse en cours dans le cloud · ${time}`;
       if (typical === undefined) return base;
@@ -272,6 +275,14 @@ export function describe(
         ? `${base} · environ ${elapsed(typical - seconds)} restant`
         : `${base} · plus longue que d’habitude`;
     }
+    case "rejected":
+      return `Analyse refusée. ${phase.reason}`;
+    case "detached":
+      return `Suivi de l’analyse interrompu. Consultez le statut dans l’historique cloud. ${phase.reason}`;
+    case "cancelled":
+      return phase.spent
+        ? "Analyse annulée. Les CTU réservés suivent les règles de la plateforme."
+        : "Analyse annulée. Aucun CTU n’a été débité.";
     default:
       return null;
   }

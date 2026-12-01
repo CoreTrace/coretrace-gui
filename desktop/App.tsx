@@ -213,6 +213,7 @@ export default function App() {
       void cloud.refresh(["jobs", "limits"]);
     },
   });
+  const cloudPhase = cloudRun.phase.phase;
   const editor = useRef<EditorHandle>(null);
   const confirm = useConfirm();
   const quote = cloudRun.phase.phase === "quoted" ? cloudRun.phase : undefined;
@@ -876,13 +877,14 @@ export default function App() {
                   cloudRun.seconds,
                   typicalSeconds(cloud.jobs),
                 )}
-                <button
-                  className="text-button"
-                  disabled={cloudRun.busy}
-                  onClick={() => void cloudRun.cancel()}
-                >
-                  Annuler
-                </button>
+                {cloudPhase !== "stop_requested" && (
+                  <button
+                    className="text-button"
+                    onClick={() => void cloudRun.cancel()}
+                  >
+                    Annuler
+                  </button>
+                )}
               </>
             ) : localRunning ? (
               <>
@@ -904,6 +906,24 @@ export default function App() {
                 <LoaderCircle className="spin" size={13} />
                 {busy}
                 {waited > 0 && ` · ${waited} s`}
+              </>
+            ) : cloudPhase === "cancelled" ||
+              cloudPhase === "rejected" ||
+              cloudPhase === "detached" ? (
+              <>
+                {describe(cloudRun.phase, 0)}
+                {cloudRun.phase.phase === "detached" && visibleCloudTarget && (
+                  <button
+                    className="text-button"
+                    onClick={() => {
+                      if (cloudRun.phase.phase === "detached") {
+                        void openCloudResult(cloudRun.phase.job);
+                      }
+                    }}
+                  >
+                    Voir le statut
+                  </button>
+                )}
               </>
             ) : !native ? (
               "Aperçu de l’interface"
