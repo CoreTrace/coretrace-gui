@@ -86,3 +86,26 @@ it("runs every rejection through the same French translation table as the rest o
   );
   expect(errorMessage("Something new happened")).toBe("Something new happened");
 });
+
+it("sends selected cloud tools and the version 2 option envelope through IPC", async () => {
+  isTauri.mockReturnValue(true);
+  invoke.mockResolvedValue(undefined);
+  const { desktop } = await import("./bridge");
+  const config = {
+    config_version: 2 as const,
+    tools: { stack: { enabled: false, depth: 5 } },
+  };
+  await desktop.startCloudRun("w1", "alpha", ["stack"], config);
+  expect(invoke).toHaveBeenLastCalledWith("cloud_run_start", {
+    workspaceId: "w1",
+    org: "alpha",
+    tools: ["stack"],
+    config,
+  });
+  await desktop.startCloudRun("w1", "alpha");
+  expect(invoke).toHaveBeenLastCalledWith("cloud_run_start", {
+    workspaceId: "w1",
+    org: "alpha",
+    tools: [],
+  });
+});

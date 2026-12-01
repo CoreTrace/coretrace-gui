@@ -1,4 +1,13 @@
 import { msg } from "../i18n";
+import { planFor } from "../cloudTools";
+import { useState } from "react";
+import {
+  buildConfigPayload,
+  schemaFields,
+  type ConfigPayload,
+  type ConfigState,
+} from "../toolOptions";
+import { hasOptionErrors, ToolOptionsEditor } from "./ToolOptionsEditor";
 import type { AnalyserStatus } from "../bridge";
 import { ToolCoverage } from "../components/ToolCoverage";
 import { Dialog } from "../components/Dialog";
@@ -20,6 +29,7 @@ export function AnalysisLaunch({
   cloudTools = [],
   cloudPlans = [],
   cloudScope,
+  cloudEntitlements,
   launchError,
   runAnalysis,
   refreshAnalyser,
@@ -42,11 +52,13 @@ export function AnalysisLaunch({
   /** Every plan, cheapest first, from `GET /v1/plans`. */
   cloudPlans?: Plan[];
   cloudScope?: string;
+  cloudEntitlements?: string[];
   launchError: string;
   runAnalysis: (
     mode: "local" | "cloud",
     file?: string,
     tools?: string[],
+    options?: { cloud?: ConfigPayload },
   ) => Promise<void>;
   refreshAnalyser: () => Promise<void>;
   chooseLocalAnalyser: () => Promise<void>;
@@ -62,6 +74,44 @@ export function AnalysisLaunch({
   );
   const localDisabled = preparing || !!analyserInfo?.prerequisite;
   const selection = useToolSelection(launch.workspace, cloudTools, cloudScope);
+  const configScope = JSON.stringify([
+    cloudScope,
+    launch.workspace.path,
+    cloudEntitlements,
+  ]);
+  const [cloudDraft, setCloudDraft] = useState<{
+    scope: string;
+    settings: ConfigState;
+  }>();
+  const cloudSettings =
+    cloudDraft?.scope === configScope ? cloudDraft.settings : {};
+  const configurable = cloudTools
+    .filter((tool) => tool.entitled && selection.selected.includes(tool.id))
+    .map((tool) => ({
+      id: tool.id,
+      version: tool.version,
+      fields: schemaFields(tool.config_schema, tool.config_ui).map((field) => {
+        if (
+          !field.requiresEntitlement ||
+          cloudEntitlements?.includes(field.requiresEntitlement) ||
+          cloudTools.some(
+            ({ entitled, required_entitlement }) =>
+              entitled && required_entitlement === field.requiresEntitlement,
+          )
+        )
+          return field;
+        if (!cloudEntitlements) return field;
+        const plan = planFor(field.requiresEntitlement, cloudPlans);
+        return {
+          ...field,
+          locked: plan
+            ? `Inclus dans l’offre ${plan}`
+            : "Indisponible dans votre offre",
+        };
+      }),
+    }))
+    .filter((tool) => tool.fields.length > 0);
+  const cloudConfig = buildConfigPayload(configurable, cloudSettings);
   // Left as it was, the platform decides, as it always has, even when nothing
   // was preselected. Emptied by the reader, it is a run of no tools: no run.
   const nothingChosen = selection.edited && selection.selected.length === 0;
@@ -218,10 +268,28 @@ export function AnalysisLaunch({
                 selection={selection}
                 disabled={preparing}
               />
+              <ToolOptionsEditor
+                key={configScope}
+                tools={configurable}
+                state={cloudSettings}
+                change={(settings) =>
+                  setCloudDraft({ scope: configScope, settings })
+                }
+                portable
+                disabled={preparing}
+              />
               <button
-                disabled={preparing || nothingChosen}
+                disabled={
+                  preparing ||
+                  nothingChosen ||
+                  hasOptionErrors(configurable, cloudSettings)
+                }
                 onClick={() =>
-                  void runAnalysis("cloud", undefined, selection.request)
+                  cloudConfig
+                    ? void runAnalysis("cloud", undefined, selection.selected, {
+                        cloud: cloudConfig,
+                      })
+                    : void runAnalysis("cloud", undefined, selection.request)
                 }
               >
                 {msg("Envoyer le dossier et calculer le devis · ")}

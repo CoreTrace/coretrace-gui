@@ -1,6 +1,7 @@
 import { msg } from "./i18n";
 import { useLanguage } from "./useLanguage";
 import { QuoteDecision } from "./components/QuoteDecision";
+import type { ConfigPayload } from "./toolOptions";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -578,6 +579,7 @@ export default function App() {
     mode: "local" | "cloud",
     path?: string,
     tools: string[] = [],
+    options?: { cloud?: ConfigPayload },
   ) => {
     if (!launch || analysisBusy) return;
     const target = launch.workspace;
@@ -605,7 +607,7 @@ export default function App() {
       if (mode === "cloud") {
         setCloudTarget({ workspace: target, scope: cloudScope });
         setCloudStartFailed(false);
-        if (!(await cloudRun.start(target.id, org, tools)))
+        if (!(await cloudRun.start(target.id, org, tools, options?.cloud)))
           setCloudStartFailed(true);
         return;
       }
@@ -1534,6 +1536,10 @@ export default function App() {
           cloudTools={cloud.me ? cloud.tools : []}
           cloudPlans={cloud.plans}
           cloudScope={cloud.scope}
+          cloudEntitlements={
+            cloud.plans?.find((plan) => plan.name === cloud.limits?.plan)
+              ?.entitlements
+          }
           launchError={launchError}
           runAnalysis={runAnalysis}
           refreshAnalyser={refreshAnalyser}

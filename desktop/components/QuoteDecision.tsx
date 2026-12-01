@@ -1,3 +1,4 @@
+import { QuoteToolOptions } from "../features/ToolOptionsEditor";
 import { language, msg } from "../i18n";
 import { quoteDetails, type CloudRunModel } from "../useCloudRun";
 import type { CloudPhase } from "../types";
@@ -21,6 +22,7 @@ export function QuoteDecision({
         <details>
           <summary>{msg("Détails du devis")}</summary>
           <p>{quoteDetails(quote)}</p>
+          <QuoteToolOptions tools={quote.tools} />
         </details>
       </div>
       <div className="quote-actions">

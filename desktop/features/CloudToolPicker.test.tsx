@@ -345,3 +345,35 @@ it("still works when the choice cannot be stored", async () => {
     "python-analyzer",
   ]);
 });
+
+it("validates an overridden option and sends all selected tools with typed settings", async () => {
+  vi.mocked(desktop.allFiles).mockResolvedValue({
+    paths: ["src/main.c"],
+    partial: false,
+  });
+  const configuration = {
+    ...COMMUNITY[0],
+    config_schema: {
+      properties: {
+        depth: { type: "integer", minimum: 1, maximum: 10, default: 3 },
+        smt: { type: "boolean", default: true },
+      },
+    },
+  };
+  const submit = launch([configuration, ...COMMUNITY.slice(1)]);
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("ctrace · 1.0.0"));
+  const depth = screen.getByRole("textbox", { name: "Depth" });
+  await user.type(depth, "0");
+  expect(send()).toHaveProperty("disabled", true);
+  await user.clear(depth);
+  await user.type(depth, "5");
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: "Smt" }),
+    "value:false",
+  );
+  await user.click(send());
+  expect(submit).toHaveBeenLastCalledWith("cloud", undefined, ["ctrace"], {
+    cloud: { config_version: 2, tools: { ctrace: { depth: 5, smt: false } } },
+  });
+});

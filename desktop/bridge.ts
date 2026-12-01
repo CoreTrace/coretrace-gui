@@ -1,4 +1,5 @@
 import { msg } from "./i18n";
+import type { ConfigPayload } from "./toolOptions";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { translateError } from "./errors";
 import type {
@@ -52,8 +53,18 @@ export const desktop = {
     call<void>("install_desktop_update", { version }),
   chooseWorkspace: () => call<Workspace | null>("choose_workspace"),
   /** Starts a cloud run on the open folder; it stops at the quote. */
-  startCloudRun: (workspaceId: string, org: string, tools: string[] = []) =>
-    call<void>("cloud_run_start", { workspaceId, org, tools }),
+  startCloudRun: (
+    workspaceId: string,
+    org: string,
+    tools: string[] = [],
+    config?: ConfigPayload,
+  ) =>
+    call<void>("cloud_run_start", {
+      workspaceId,
+      org,
+      tools,
+      ...(config ? { config } : {}),
+    }),
   cloudRunStatus: () => call<CloudPhase>("cloud_run_status"),
   /** Approves the quote. This is the call that spends CTU. */
   confirmCloudRun: (job: string) => call<void>("cloud_run_confirm", { job }),

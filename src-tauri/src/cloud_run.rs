@@ -4,13 +4,31 @@ use crate::workspace::{root, WorkspaceState};
 use chrono::{DateTime, Utc};
 use futures_util::stream;
 use reqwest::Method;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::{io::AsyncReadExt, sync::Notify};
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolConfig {
+    config_version: u8,
+    tools: BTreeMap<String, BTreeMap<String, Value>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct QuotedTool {
+    id: String,
+    version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<Value>,
+}
 
 /// Where a cloud run has got to. The frontend polls this; the desktop pushes no
 /// Tauri events anywhere and this is not the place to start.
@@ -34,6 +52,8 @@ pub enum Phase {
         ctu: i64,
         org: String,
         deadline: Option<DateTime<Utc>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<QuotedTool>,
     },
     Expired {
         job: String,
@@ -350,8 +370,9 @@ pub(crate) async fn start(
     root: PathBuf,
     org: &str,
     tools: Vec<String>,
+    config: Option<ToolConfig>,
 ) -> Result<(), String> {
-    match run_until_quote(state, cloud, root, org, tools).await {
+    match run_until_quote(state, cloud, root, org, tools, config).await {
         Err(reason) if reason == "Cancelled" || state.cancelled() => {
             state.set(Phase::Cancelled {
                 spent: state.spent(),
@@ -374,7 +395,18 @@ async fn run_until_quote(
     root: PathBuf,
     org: &str,
     tools: Vec<String>,
+    config: Option<ToolConfig>,
 ) -> Result<(), String> {
+    if config.as_ref().is_some_and(|config| {
+        config.config_version != 2
+            || config.tools.is_empty()
+            || config
+                .tools
+                .iter()
+                .any(|(id, options)| options.is_empty() || !tools.contains(id))
+    }) {
+        return Err("La configuration doit nommer une sélection explicite d’outils.".into());
+    }
     state.set(Phase::Packing { files: 0, bytes: 0 });
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let pack_root = root.clone();
@@ -410,6 +442,25 @@ async fn run_until_quote(
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
+    state.set(Phase::Quoting);
+    let preview = if let Some(config) = &config {
+        body["config"] = serde_json::to_value(config).map_err(|e| e.to_string())?;
+        // The preview identifies inherited values against the same uploaded input and resolved versions.
+        // A missing preview route on an older platform still leaves the quoted job authoritative.
+        let request = cloud.request(
+            Method::POST,
+            "/config/preview",
+            Some(org),
+            Some(json!({"input_id": input, "tools": tools, "config": config})),
+        );
+        let preview = tokio::select! {
+            _ = state.wait_for_cancel() => return Err("Cancelled".into()),
+            result = request => result.ok(),
+        };
+        preview
+    } else {
+        None
+    };
     let job = cloud
         .request(Method::POST, "/jobs", Some(org), Some(body))
         .await?;
@@ -421,7 +472,6 @@ async fn run_until_quote(
     // The job is created before it is priced: the meter runs, then the job
     // parks at awaiting_confirmation carrying its quote. Reading the cost off
     // the creation answer showed zero and invited approval of a real charge.
-    state.set(Phase::Quoting);
     let path = format!("/jobs/{id}");
     for _ in 0..150 {
         if state.cancelled() {
@@ -437,7 +487,24 @@ async fn run_until_quote(
         }
         match job["status"].as_str().unwrap_or_default() {
             "awaiting_confirmation" => {
-                let quote = parse_quote(&job, id.clone(), org)?;
+                let mut quote = parse_quote(&job, id.clone(), org)?;
+                if let Phase::Quoted { tools: quoted, .. } = &mut quote {
+                    *quoted = quoted_tools(&job, preview.as_ref());
+                    if !tools.is_empty()
+                        && (tools.len() != quoted.len()
+                            || !tools
+                                .iter()
+                                .all(|id| quoted.iter().any(|tool| &tool.id == id)))
+                    {
+                        return Err("Le devis ne correspond pas à la sélection des outils.".into());
+                    }
+                    if config
+                        .as_ref()
+                        .is_some_and(|config| !matches_requested_options(config, quoted))
+                    {
+                        return Err("Le devis ne confirme pas tous les paramètres demandés. L’analyse peut être relancée.".into());
+                    }
+                }
                 if state.offer_quote(quote) {
                     return Ok(());
                 }
@@ -504,6 +571,57 @@ async fn cancel_job(state: &RunState, cloud: &Cloud, org: &str, id: &str) -> Res
     Ok(())
 }
 
+fn quoted_tools(job: &Value, preview: Option<&Value>) -> Vec<QuotedTool> {
+    let Some(runs) = job["runs"].as_array() else {
+        return Vec::new();
+    };
+    let preview_tools = preview.and_then(|preview| preview["tools"].as_array());
+    runs.iter()
+        .filter_map(|run| {
+            let id = run["tool"].as_str()?;
+            let version = run["version"].as_str()?;
+            let config = run
+                .get("effective_config")
+                .filter(|value| value.is_object());
+            // Registry pins can move between requests. Never present inherited values
+            // from a preview unless it matches the version and options stored on the paid job.
+            let options = preview_tools
+                .and_then(|tools| {
+                    tools.iter().find(|row| {
+                        row["id"] == id
+                            && row["version"] == version
+                            && row
+                                .get("effective_config")
+                                .filter(|value| value.is_object())
+                                == config
+                    })
+                })
+                .and_then(|row| row.get("options"))
+                .filter(|value| value.is_array())
+                .cloned();
+            Some(QuotedTool {
+                id: id.into(),
+                version: version.into(),
+                config: config.cloned(),
+                options,
+            })
+        })
+        .collect()
+}
+
+fn matches_requested_options(config: &ToolConfig, quoted: &[QuotedTool]) -> bool {
+    config.tools.iter().all(|(id, options)| {
+        quoted.iter().any(|tool| {
+            &tool.id == id
+                && tool.config.as_ref().is_some_and(|effective| {
+                    options
+                        .iter()
+                        .all(|(key, value)| effective.get(key) == Some(value))
+                })
+        })
+    })
+}
+
 fn parse_quote(job: &Value, id: String, org: &str) -> Result<Phase, String> {
     let ctu = job["reserved_ctu"]
         .as_i64()
@@ -526,6 +644,7 @@ fn parse_quote(job: &Value, id: String, org: &str) -> Result<Phase, String> {
         ctu,
         org: org.to_owned(),
         deadline,
+        tools: Vec::new(),
     })
 }
 
@@ -630,10 +749,11 @@ pub async fn cloud_run_start(
     workspace_id: String,
     org: String,
     tools: Vec<String>,
+    config: Option<ToolConfig>,
 ) -> Result<(), String> {
     let folder = root(&workspace, &workspace_id)?;
     let running = run.begin()?;
-    let outcome = start(&run, &cloud, folder, &org, tools).await;
+    let outcome = start(&run, &cloud, folder, &org, tools, config).await;
     drop(running);
     outcome
 }
@@ -712,6 +832,7 @@ mod tests {
     struct Stub {
         base: String,
         paths: mpsc::Receiver<String>,
+        job_payload: mpsc::Receiver<Value>,
     }
 
     fn stub_platform(replies: Vec<(u16, &'static str)>) -> Stub {
@@ -726,6 +847,7 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         let base = format!("http://{address}");
         let (tx, paths) = mpsc::channel();
+        let (payload_tx, job_payload) = mpsc::channel();
         let origin = base.clone();
         std::thread::spawn(move || {
             for (status, body) in replies {
@@ -753,6 +875,9 @@ mod tests {
                 }
                 let mut body_in = vec![0u8; length];
                 let _ = reader.read_exact(&mut body_in);
+                if path == "/v1/jobs" {
+                    let _ = payload_tx.send(serde_json::from_slice(&body_in).unwrap());
+                }
                 if path == "/put" {
                     if let Some(gate) = &put_gate {
                         let _ = gate.recv_timeout(Duration::from_secs(5));
@@ -767,7 +892,11 @@ mod tests {
                 let _ = stream.flush();
             }
         });
-        Stub { base, paths }
+        Stub {
+            base,
+            paths,
+            job_payload,
+        }
     }
 
     impl Stub {
@@ -811,6 +940,74 @@ mod tests {
         let out = dir.path().join("archive.tar.zst");
         let packed = pack(&root, &out, &AtomicBool::new(false), &|_, _| {}).unwrap();
         (dir, packed)
+    }
+
+    #[tokio::test]
+    async fn selected_tool_options_are_sent_and_verified_on_the_quote() {
+        let quoted = r#"{"id":"job-1","status":"awaiting_confirmation","reserved_ctu":42,"runs":[{"tool":"stack","version":"2.1","effective_config":{"depth":5}}]}"#;
+        let preview = r#"{"tools":[{"id":"stack","version":"2.1","effective_config":{"depth":5},"options":[{"name":"depth","value":5,"source":"request"},{"name":"smt","value":true,"source":"default"}]}]}"#;
+        let stub = stub_platform(vec![
+            (201, UPLOAD_AUTHORISED),
+            (200, ""),
+            (202, VERIFYING),
+            (200, READY),
+            (200, preview),
+            (201, CREATED_JOB),
+            (200, quoted),
+        ]);
+        let (_directory, root) = workspace();
+        let state = RunState::default();
+        let config = json!({"config_version":2,"tools":{"stack":{"depth":5}}});
+        start(
+            &state,
+            &stub.cloud(),
+            root,
+            "alpha",
+            vec!["stack".into()],
+            Some(serde_json::from_value(config.clone()).unwrap()),
+        )
+        .await
+        .unwrap();
+        let sent = stub.job_payload.try_recv().unwrap();
+        assert_eq!(sent["tools"], json!(["stack"]));
+        assert_eq!(sent["config"], config);
+        assert_eq!(sent["allow_partial"], false);
+        assert!(sent.get("auto_confirm").is_none());
+        let serialized = serde_json::to_value(state.phase()).unwrap();
+        assert_eq!(serialized["tools"][0]["config"], json!({"depth":5}));
+        assert_eq!(serialized["tools"][0]["options"][1]["source"], "default");
+    }
+
+    #[tokio::test]
+    async fn a_platform_that_ignores_the_config_does_not_get_an_approval() {
+        let quoted = r#"{"id":"job-1","status":"awaiting_confirmation","reserved_ctu":42,"runs":[{"tool":"stack","version":"2.1","effective_config":{}}]}"#;
+        let stub = stub_platform(vec![
+            (201, UPLOAD_AUTHORISED),
+            (200, ""),
+            (202, VERIFYING),
+            (200, READY),
+            (404, "{}"),
+            (201, CREATED_JOB),
+            (200, quoted),
+        ]);
+        let (_directory, root) = workspace();
+        let state = RunState::default();
+        let config =
+            serde_json::from_value(json!({"config_version":2,"tools":{"stack":{"depth":5}}}))
+                .unwrap();
+        // Keep the workspace alive while the staged archive reads it.
+        assert!(start(
+            &state,
+            &stub.cloud(),
+            root,
+            "alpha",
+            vec!["stack".into()],
+            Some(config)
+        )
+        .await
+        .is_err());
+        assert!(matches!(state.phase(), Phase::Failed { .. }));
+        assert!(!stub.seen().iter().any(|path| path.ends_with("/confirm")));
     }
 
     #[tokio::test]
@@ -905,7 +1102,7 @@ mod tests {
             state.request_cancel();
             assert_eq!(state.phase(), Phase::StopRequested);
         };
-        let (result, ()) = tokio::join!(start(&state, &cloud, root, "alpha", vec![]), stop);
+        let (result, ()) = tokio::join!(start(&state, &cloud, root, "alpha", vec![], None), stop);
         result.unwrap();
         assert_eq!(state.phase(), Phase::Cancelled { spent: false });
         assert!(stub.seen().is_empty());
@@ -987,7 +1184,7 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &stub.cloud(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![], None)
             .await
             .unwrap();
 
@@ -1021,7 +1218,7 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &stub.cloud(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![], None)
             .await
             .unwrap();
         assert!(matches!(state.phase(), Phase::Quoted { .. }));
@@ -1061,7 +1258,7 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &stub.cloud(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![], None)
             .await
             .unwrap();
         match state.phase() {
@@ -1150,7 +1347,7 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &stub.cloud(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![], None)
             .await
             .unwrap();
         assert_eq!(
@@ -1168,7 +1365,7 @@ mod tests {
         let state = RunState::default();
         let (_dir, root) = workspace();
         state.request_cancel();
-        start(&state, &stub.cloud(), root, "alpha", vec![])
+        start(&state, &stub.cloud(), root, "alpha", vec![], None)
             .await
             .unwrap();
         assert_eq!(state.phase(), Phase::Cancelled { spent: false });
@@ -1294,7 +1491,7 @@ mod tests {
         let (_dir, root) = workspace();
         {
             let _running = state.begin().unwrap();
-            let _ = start(&state, &stub.cloud(), root, "alpha", vec![]).await;
+            let _ = start(&state, &stub.cloud(), root, "alpha", vec![], None).await;
             assert!(
                 state.archive_path().is_some_and(|p| p.exists()),
                 "the archive exists while the run does"
@@ -1311,7 +1508,7 @@ mod tests {
         let stub = stub_platform(vec![(500, r#"{"title":"Storage unavailable"}"#)]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        let _ = start(&state, &stub.cloud(), root, "alpha", vec![]).await;
+        let _ = start(&state, &stub.cloud(), root, "alpha", vec![], None).await;
         match state.phase() {
             Phase::Failed { reason } => {
                 assert!(reason.contains("Storage unavailable"), "reason = {reason}")
