@@ -23,7 +23,13 @@ export interface Document {
   content: string;
   revision: string;
 }
-/** A local run as the history keeps it: what ran, when, and its report. */
+export interface LocalCoverage {
+  valid: number;
+  absent: number;
+  unavailable: number;
+  unreadable: number;
+}
+/** A local run as the history keeps it. The selected body is loaded separately. */
 export interface LocalRun {
   id: string;
   startedAt: number;
@@ -32,7 +38,8 @@ export interface LocalRun {
   exitCode: number | null;
   cancelled: boolean;
   warnings: string[];
-  report: string | null;
+  reportAvailable: boolean;
+  coverage?: LocalCoverage | null;
   /** Whether a report of this run was sent to the team. */
   reported: boolean;
 }
@@ -40,6 +47,9 @@ export interface LocalResult {
   /** The history entry this result became; a report refers to it. */
   runId: string;
   warnings?: string[];
+  coverage?: LocalCoverage | null;
+  historical?: LocalRun;
+  historyReportError?: string;
   exitCode: number | null;
   stdout: string;
   stderr: string;

@@ -51,6 +51,7 @@ pub fn run() {
             support::support_send,
             support::support_mark_reported,
             settings::local_history,
+            settings::local_history_report,
             workspace::list_all_files,
             github::cloned_repositories,
             analysis::cancel_local,

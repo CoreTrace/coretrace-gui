@@ -293,6 +293,8 @@ impl ResultView {
             cancelled: self.cancelled,
             warnings: self.warnings.clone(),
             report: self.report.clone(),
+            report_available: false,
+            coverage: None,
             reported: false,
         }
     }

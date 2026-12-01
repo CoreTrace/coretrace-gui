@@ -760,7 +760,11 @@ export function Analyses({
           {local && (
             <section className="panel">
               <div className="section-heading">
-                <h2>Dernière analyse locale</h2>
+                <h2>
+                  {local.historical
+                    ? "Analyse locale sélectionnée"
+                    : "Dernière analyse locale"}
+                </h2>
                 <span
                   className={`badge ${local.cancelled ? "cancelled" : local.warnings?.length ? "warning" : local.exitCode === 0 ? "clean" : "failed"}`}
                 >
@@ -774,7 +778,8 @@ export function Analyses({
                           ? "Terminée"
                           : "Échouée"}
                 </span>
-                {(local.warnings?.length || local.exitCode !== 0) &&
+                {!local.historical &&
+                  (local.warnings?.length || local.exitCode !== 0) &&
                   (cloud.me ? (
                     <button
                       disabled={reportedRuns.has(local.runId)}
@@ -796,6 +801,28 @@ export function Analyses({
                   {activity.path ?? activity.workspace.name}
                 </p>
               )}
+              {local.historical && (
+                <p className="muted small">
+                  {date(
+                    new Date(local.historical.startedAt * 1000).toISOString(),
+                  )}
+                  {" · "}
+                  {local.runId}
+                  {" · "}
+                  {local.historical.reportAvailable
+                    ? "Rapport conservé."
+                    : "Aucun rapport conservé."}{" "}
+                  La sortie de ctrace n’est pas conservée dans l’historique.
+                </p>
+              )}
+              {local.coverage && (
+                <p className="muted small">
+                  Fichiers avec rapport valide {local.coverage.valid} · Sans
+                  rapport attendu {local.coverage.absent}
+                  {" · "}Rapports indisponibles {local.coverage.unavailable} ·
+                  Illisibles {local.coverage.unreadable}
+                </p>
+              )}
               {local.warnings?.map((warning) => (
                 <p className="notice" role="alert" key={warning}>
                   {warning}
@@ -805,7 +832,12 @@ export function Analyses({
                 <Findings findings={localReport.findings} open={openFinding} />
               ) : (
                 <p className="notice" role="status">
-                  ctrace n’a produit aucun rapport
+                  {local.historical
+                    ? local.historyReportError ||
+                      (local.historical.reportAvailable
+                        ? "Chargement du rapport conservé."
+                        : "Le rapport de cette analyse n’a pas été conservé.")
+                    : "ctrace n’a produit aucun rapport"}
                   {local.exitCode !== 0 && local.exitCode !== undefined
                     ? ` (code de sortie ${local.exitCode})`
                     : ""}
@@ -819,18 +851,20 @@ export function Analyses({
                   {localReport.error}
                 </p>
               )}
-              <details open={!!local.warnings?.length}>
-                <summary>Sortie de ctrace</summary>
-                {!local.stdout && !local.stderr && (
-                  <p>La sortie n’est pas disponible pour cette analyse.</p>
-                )}
-                <pre>
-                  {local.stdout}
-                  {"\n"}
-                  {local.stderr}
-                </pre>
-              </details>
-              {reporting && workspaceId && (
+              {!local.historical && (
+                <details open={!!local.warnings?.length}>
+                  <summary>Sortie de ctrace</summary>
+                  {!local.stdout && !local.stderr && (
+                    <p>La sortie n’est pas disponible pour cette analyse.</p>
+                  )}
+                  <pre>
+                    {local.stdout}
+                    {"\n"}
+                    {local.stderr}
+                  </pre>
+                </details>
+              )}
+              {reporting && !local.historical && workspaceId && (
                 <ReportDialog
                   workspaceId={workspaceId}
                   local={local}

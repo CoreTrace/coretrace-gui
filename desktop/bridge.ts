@@ -90,6 +90,8 @@ export const desktop = {
   /** Recent local runs of the open folder, newest first. */
   localHistory: (workspaceId: string) =>
     call<LocalRun[]>("local_history", { workspaceId }),
+  localHistoryReport: (workspaceId: string, runId: string) =>
+    call<string | null>("local_history_report", { workspaceId, runId }),
   /** Analyses every source file in the open folder, one after another. */
   analyseLocalFolder: (workspaceId: string) =>
     call<LocalResult>("analyse_local_folder", { workspaceId }),

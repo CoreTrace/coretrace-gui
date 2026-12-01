@@ -86,9 +86,7 @@ export default function App() {
           activeWorkspace.current = first.id;
         }
       })
-      .catch(() => {
-        // A session that cannot be restored is a first run, not a failure.
-      })
+      .catch((e) => setMessage(errorMessage(e)))
       .finally(() => setRestoring(false));
   }, []);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -429,6 +427,7 @@ export default function App() {
         if (!(await cloudRun.start(target.id, org))) setCloudStartFailed(true);
         return;
       }
+      historyRequest.current++;
       setLocalRunning(true);
       setLocalActivity({ workspace: target, path });
       setLocal(null);
@@ -447,6 +446,36 @@ export default function App() {
       void refreshAnalyser();
     } finally {
       setPreparing(false);
+    }
+  };
+  const historyRequest = useRef(0);
+  const showLocalRun = async (run: LocalRun) => {
+    if (!workspace) return;
+    const target = workspace;
+    const request = ++historyRequest.current;
+    const current = () =>
+      activeWorkspace.current === target.id &&
+      historyRequest.current === request;
+    setLocalActivity({ workspace: target, path: run.label });
+    const result = {
+      runId: run.id,
+      exitCode: run.exitCode,
+      stdout: "",
+      stderr: "",
+      report: null,
+      cancelled: run.cancelled,
+      warnings: run.warnings,
+      coverage: run.coverage,
+      historical: run,
+    };
+    setLocal(result);
+    if (!run.reportAvailable) return;
+    try {
+      const report = await desktop.localHistoryReport(target.id, run.id);
+      if (current()) setLocal({ ...result, report });
+    } catch (e) {
+      if (current())
+        setLocal({ ...result, historyReportError: errorMessage(e) });
     }
   };
   const chooseLocalAnalyser = async () => {
@@ -762,20 +791,7 @@ export default function App() {
                 setReportedNow((old) => new Set([...old, id]))
               }
               login={() => setLogin(true)}
-              showLocalRun={(run) => {
-                if (!workspace) return;
-                setLocalActivity({ workspace, path: run.label });
-                // The output was not kept; the report and its verdict were.
-                setLocal({
-                  runId: run.id,
-                  exitCode: run.exitCode,
-                  stdout: "",
-                  stderr: "",
-                  report: run.report,
-                  cancelled: run.cancelled,
-                  warnings: run.warnings,
-                });
-              }}
+              showLocalRun={(run) => void showLocalRun(run)}
               openWorkspace={() =>
                 workspace ? setPage("workspace") : void openFolder()
               }
