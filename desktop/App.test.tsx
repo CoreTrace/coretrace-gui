@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle } from "react";
+import { forwardRef, useImperativeHandle, useRef, useState } from "react";
 import {
   act,
   cleanup,
@@ -39,20 +39,39 @@ vi.mock("./features/WorkspaceEditor", () => ({
   WorkspaceEditor: forwardRef(function FakeEditor(
     props: {
       dirtyChanged: (dirty: boolean) => void;
+      workspace: Workspace;
+      restore?: { paths: string[]; active: string };
       run: (path?: string) => void;
     },
     ref: React.Ref<{ open: () => Promise<void> }>,
   ) {
+    const [modified, setModified] = useState(false);
+    const draft = useRef(false);
     useImperativeHandle(ref, () => ({
       open: vi.fn(),
-      saveDrafts,
-      hasDrafts: () => false,
+      saveDrafts: async () => {
+        await saveDrafts();
+        draft.current = false;
+        setModified(false);
+        props.dirtyChanged(false);
+      },
+      hasDrafts: () => draft.current,
     }));
     return (
       <>
-        <button onClick={() => props.dirtyChanged(true)}>
+        <button
+          onClick={() => {
+            draft.current = true;
+            setModified(true);
+            props.dirtyChanged(true);
+          }}
+        >
           Modifier le fichier
         </button>
+        <span>
+          {props.workspace.name}: {modified ? "brouillon" : "inchangé"}
+        </span>
+        {props.restore?.active && <span>Onglet {props.restore.active}</span>}
         <button onClick={() => props.run("main.c")}>
           Lancer l’analyse sur ce fichier
         </button>
@@ -101,6 +120,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
   saveDrafts.mockResolvedValue(undefined);
   vi.mocked(desktop.checkUpdate).mockResolvedValue(null);
   vi.mocked(desktop.status).mockResolvedValue({
@@ -139,7 +159,7 @@ async function openWorkspaceA(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByText("Modifier le fichier");
 }
 
-it("declines to switch folders until unsaved changes are confirmed away", async () => {
+it("preserves dirty buffers while switching between roots and offers save all on close", async () => {
   const user = userEvent.setup();
   render(
     <ConfirmProvider>
@@ -147,50 +167,70 @@ it("declines to switch folders until unsaved changes are confirmed away", async 
     </ConfirmProvider>,
   );
   await openWorkspaceA(user);
-  await user.click(screen.getByText("Modifier le fichier"));
-
-  await user.click(
-    screen.getByTitle("Ouvrir un autre dossier dans cet espace de travail"),
-  );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Changer de dossier ?",
-  });
-  await user.click(within(dialog).getByText("Annuler"));
-
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // Only the first, original open — the declined switch never asked again.
-  expect(desktop.chooseWorkspace).toHaveBeenCalledTimes(1);
-});
-
-it("switches folders once discarding unsaved changes is confirmed", async () => {
-  const user = userEvent.setup();
-  render(
-    <ConfirmProvider>
-      <App />
-    </ConfirmProvider>,
-  );
-  await openWorkspaceA(user);
-  await user.click(screen.getByText("Modifier le fichier"));
-
+  await user.click(screen.getByRole("button", { name: "Modifier le fichier" }));
   vi.mocked(desktop.chooseWorkspace).mockResolvedValueOnce(workspaceB);
   await user.click(
     screen.getByTitle("Ouvrir un autre dossier dans cet espace de travail"),
   );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Changer de dossier ?",
-  });
-  await user.click(within(dialog).getByText("Changer de dossier"));
+  await screen.findByText("beta: inchangé");
+  await user.click(screen.getByRole("button", { name: "Modifier le fichier" }));
+  const selector = screen.getByRole("combobox", { name: "Dossier actif" });
+  await user.selectOptions(selector, "w1");
+  expect(screen.getByText("alpha: brouillon")).toBeDefined();
+  await user.selectOptions(selector, "w2");
+  expect(screen.getByText("beta: brouillon")).toBeDefined();
+  expect(screen.queryByRole("dialog")).toBeNull();
 
-  await waitFor(() =>
-    expect(
-      (
-        screen.getByRole("combobox", {
-          name: "Dossier actif",
-        }) as HTMLSelectElement
-      ).value,
-    ).toBe("w2"),
+  const close = screen.getByTitle("Fermer beta");
+  await user.click(close);
+  let dialog = await screen.findByRole("dialog", {
+    name: "Fermer le dossier ?",
+  });
+  await user.click(within(dialog).getByRole("button", { name: "Annuler" }));
+  expect(desktop.closeWorkspace).not.toHaveBeenCalled();
+  await user.click(close);
+  dialog = await screen.findByRole("dialog", { name: "Fermer le dossier ?" });
+  expect(
+    within(dialog).getByRole("button", { name: "Abandonner" }),
+  ).toBeDefined();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Tout enregistrer" }),
   );
-  expect(desktop.chooseWorkspace).toHaveBeenCalledTimes(2);
+  expect(saveDrafts).toHaveBeenCalledOnce();
+  await waitFor(() =>
+    expect(desktop.closeWorkspace).toHaveBeenCalledWith("w2"),
+  );
+});
+
+it("restores active root and tab after loading Home without mounting the editor", async () => {
+  localStorage.setItem(
+    "coretrace.editor-session",
+    JSON.stringify({
+      active: workspaceB.path,
+      tabs: { [workspaceB.path]: { paths: ["main.c"], active: "main.c" } },
+    }),
+  );
+  vi.mocked(desktop.restoreSession).mockResolvedValue({
+    workspaces: [workspaceA, workspaceB],
+    analyser: null,
+  });
+  const user = userEvent.setup();
+  const { container } = render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await waitFor(() => expect(desktop.localHistory).toHaveBeenCalledWith("w2"));
+  expect(container.textContent).not.toContain("Modifier le fichier");
+  await user.click(screen.getByRole("button", { name: "Espace de code" }));
+  expect(
+    (
+      screen.getByRole("combobox", {
+        name: "Dossier actif",
+      }) as HTMLSelectElement
+    ).value,
+  ).toBe("w2");
+  expect(await screen.findByText("Onglet main.c")).toBeDefined();
 });
 
 it("blocks a native close request while work would be lost, and closes once confirmed", async () => {

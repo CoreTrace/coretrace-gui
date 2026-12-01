@@ -57,17 +57,66 @@ const navigation = [
   { id: "repositories", icon: FolderGit2 },
   { id: "workspace", icon: Code2 },
 ] as const;
+type TabContext = { paths: string[]; active: string };
+type EditorSession = {
+  active: string;
+  tabs: Record<string, TabContext>;
+};
+
+const editorSessionKey = "coretrace.editor-session";
+
+function restoreEditorSession(): EditorSession {
+  try {
+    const saved = localStorage.getItem(editorSessionKey);
+    if (saved) {
+      const session = JSON.parse(saved) as Partial<EditorSession> | null;
+      if (
+        typeof session?.active === "string" &&
+        session.tabs &&
+        typeof session.tabs === "object"
+      ) {
+        return { active: session.active, tabs: session.tabs };
+      }
+    }
+  } catch {
+    // The disk session can still restore the folders.
+  }
+  return { active: "", tabs: {} };
+}
+
 export default function App() {
   const cloud = useCloud();
   const [page, setPage] = useState<Page>("home");
   const [collapsed, setCollapsed] = useState(false);
   // Several folders can be open at once; `workspace` is the one being edited.
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  // Which files were open in each folder. A ref, not state: remembering must
-  // not re-render the editor that is reporting it.
-  const openTabs = useRef<Record<string, { paths: string[]; active: string }>>(
-    {},
+  const openTabs = useRef<Record<string, TabContext>>({});
+  const editorSession = useRef<EditorSession>({ active: "", tabs: {} });
+  const rememberContext = () => {
+    try {
+      localStorage.setItem(
+        editorSessionKey,
+        JSON.stringify(editorSession.current),
+      );
+    } catch {
+      // Storage availability does not affect the current editor.
+    }
+  };
+  const editorHandles = useRef(new Map<string, EditorHandle>());
+  const pendingOpen = useRef(
+    new Map<
+      string,
+      {
+        path: string;
+        line?: number;
+        resolve: () => void;
+        reject: (error: unknown) => void;
+      }
+    >(),
   );
+  const [visited, setVisited] = useState<Set<string>>(new Set());
+  const [dirtyRoots, setDirtyRoots] = useState<Set<string>>(new Set());
+  const anyDirty = dirtyRoots.size > 0;
   // The folder in front right now. A closure captures the folder as it was when
   // it started, and an analysis outlives that.
   const activeWorkspace = useRef<string | undefined>(undefined);
@@ -79,9 +128,24 @@ export default function App() {
       .restoreSession()
       .then((session) => {
         if (session.analyser) setAnalyser(session.analyser);
+        const context = restoreEditorSession();
+        editorSession.current = context;
+        for (const folder of session.workspaces) {
+          const tabs = context.tabs?.[folder.path];
+          if (
+            Array.isArray(tabs?.paths) &&
+            tabs.paths.every((path) => typeof path === "string") &&
+            typeof tabs.active === "string"
+          ) {
+            openTabs.current[folder.id] = tabs;
+          }
+        }
         if (session.workspaces.length) {
           setWorkspaces(session.workspaces);
-          const first = session.workspaces[0];
+          const first =
+            session.workspaces.find(
+              (folder) => folder.path === context.active,
+            ) ?? session.workspaces[0];
           setWorkspace(first);
           activeWorkspace.current = first.id;
         }
@@ -90,7 +154,19 @@ export default function App() {
       .finally(() => setRestoring(false));
   }, []);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const dirty = !!workspace && dirtyRoots.has(workspace.id);
+  useEffect(() => {
+    if (page !== "workspace" || !workspace) return;
+    setVisited((old) =>
+      old.has(workspace.id) ? old : new Set([...old, workspace.id]),
+    );
+  }, [page, workspace]);
+  useEffect(() => {
+    if (!anyDirty) return;
+    const prevent = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", prevent);
+    return () => window.removeEventListener("beforeunload", prevent);
+  }, [anyDirty]);
   const [busy, setBusy] = useState("");
   // Nothing can spin when the system disallows animation, so the banner counts
   // real seconds instead: a number that changes is proof the work is alive.
@@ -212,7 +288,6 @@ export default function App() {
     },
   });
   const cloudPhase = cloudRun.phase.phase;
-  const editor = useRef<EditorHandle>(null);
   const confirm = useConfirm();
   const quote = cloudRun.phase.phase === "quoted" ? cloudRun.phase : undefined;
   const orgRef = useRef(cloud.org);
@@ -232,23 +307,25 @@ export default function App() {
         [
           installing && "Le téléchargement de l’analyseur est en cours.",
           localRunning && "Une analyse locale est en cours.",
-          dirty && "Des modifications ne sont pas enregistrées.",
+          anyDirty && "Des modifications ne sont pas enregistrées.",
           restart && "La mise à jour sera installée.",
         ]
           .filter(Boolean)
           .join(" "),
-        dirty
+        anyDirty
           ? restart
             ? "Enregistrer et redémarrer"
             : "Enregistrer et quitter"
           : restart
             ? "Redémarrer"
             : "Quitter",
-        dirty ? (restart ? "Abandonner et redémarrer" : "Quitter") : undefined,
+        anyDirty ? (restart ? "Abandonner et redémarrer" : "Quitter") : undefined,
       );
       if (!decision) return;
       setEndingSession(true);
-      if (dirty && decision === true) await editor.current?.saveDrafts();
+      if (anyDirty && decision === true) {
+        for (const handle of editorHandles.current.values()) await handle.saveDrafts();
+      }
       if (installing) await desktop.cancelAnalyserInstall();
       if (localRunning) await desktop.cancelLocal();
       await finish();
@@ -271,7 +348,7 @@ export default function App() {
         const window = getCurrentWindow();
         const off = await window.onCloseRequested(async (event) => {
           if (
-            !dirty &&
+            !anyDirty &&
             !localRunning &&
             !installing &&
             !preparing &&
@@ -289,7 +366,7 @@ export default function App() {
       disposed = true;
       unlisten?.();
     };
-  }, [dirty, localRunning, installing, preparing, confirm]);
+  }, [anyDirty, localRunning, installing, preparing, confirm]);
   const canSwitch = async () => {
     if (busy || localRunning || installing || preparing || restoring) {
       setMessage(
@@ -297,14 +374,12 @@ export default function App() {
       );
       return false;
     }
-    return (
-      !dirty ||
-      (await confirm(
-        "Changer de dossier ?",
-        "Les modifications non enregistrées des fichiers ouverts seront abandonnées.",
-        "Changer de dossier",
-      ))
-    );
+    return true;
+  };
+  const rememberActive = (next: Workspace | null) => {
+    activeWorkspace.current = next?.id;
+    editorSession.current.active = next?.path ?? "";
+    rememberContext();
   };
   const activate = (next: Workspace | null) => {
     if (!next) return;
@@ -312,32 +387,49 @@ export default function App() {
       open.some((w) => w.id === next.id) ? open : [...open, next],
     );
     setWorkspace(next);
-    activeWorkspace.current = next.id;
-    setDirty(false);
+    rememberActive(next);
     setLocal(null);
     setPage("workspace");
   };
-  /** Switches to a folder already open, guarding unsaved work as a change does. */
+  /** Switches to a folder already open while its editor retains the draft. */
   const switchTo = async (id: string) => {
     const next = workspaces.find((w) => w.id === id);
-    if (!next || next.id === workspace?.id) return;
-    if (!(await canSwitch())) return;
+    if (!next || next.id === workspace?.id) return false;
+    if (!(await canSwitch())) return false;
     setWorkspace(next);
-    activeWorkspace.current = next.id;
-    setDirty(false);
+    rememberActive(next);
     setLocal(null);
+    return true;
   };
   const closeFolder = async (id: string) => {
     if (id === workspace?.id && !(await canSwitch())) return;
     try {
+      const handle = editorHandles.current.get(id);
+      if (handle?.hasDrafts()) {
+        const decision = await confirm(
+          "Fermer le dossier ?",
+          "Ce dossier contient des modifications non enregistrées.",
+          "Tout enregistrer",
+          "Abandonner",
+        );
+        if (!decision) return;
+        if (decision === true) {
+          await handle.saveDrafts();
+          if (handle.hasDrafts()) return;
+        }
+      }
       const open = await desktop.closeWorkspace(id);
+      const closing = workspaces.find((folder) => folder.id === id);
       delete openTabs.current[id];
+      if (closing) delete editorSession.current.tabs[closing.path];
+      setDirtyRoots((old) => new Set([...old].filter((root) => root !== id)));
+      setVisited((old) => new Set([...old].filter((root) => root !== id)));
+      rememberContext();
       setWorkspaces(open);
       if (id === workspace?.id) {
         const next = open[open.length - 1] ?? null;
         setWorkspace(next);
-        activeWorkspace.current = next?.id;
-        setDirty(false);
+        rememberActive(next);
         setLocal(null);
         if (open.length === 0) setPage("home");
       }
@@ -416,7 +508,7 @@ export default function App() {
         const installed = await managedInstall(analyserInfo.available.version);
         if (!installed) return;
       }
-      await editor.current?.saveDrafts(path);
+      await editorHandles.current.get(target.id)?.saveDrafts(path);
       setSelectedJob(null);
       setDraftRepo(null);
       setLaunch(null);
@@ -487,19 +579,30 @@ export default function App() {
       setLaunchError(errorMessage(e));
     }
   };
+  const openEditorPath = (id: string, path: string, line?: number) => {
+    const handle = editorHandles.current.get(id);
+    if (handle) return handle.open(path, line);
+    return new Promise<void>((resolve, reject) => {
+      pendingOpen.current
+        .get(id)
+        ?.reject(new Error("Une autre ouverture de fichier a été demandée."));
+      pendingOpen.current.set(id, { path, line, resolve, reject });
+      setVisited((old) => (old.has(id) ? old : new Set([...old, id])));
+    });
+  };
   const openFinding = (path: string, line: number) => {
-    if (!workspace || !editor.current) {
+    if (!workspace) {
       setMessage(
         "Ouvrez le dossier correspondant dans l’IDE pour accéder à ce fichier.",
       );
       return;
     }
-    setPage("workspace");
     try {
       const relative = workspaceRelativePath(path, workspace.path);
-      void editor.current
-        .open(relative, line)
-        .catch((e) => setMessage(errorMessage(e)));
+      setPage("workspace");
+      void openEditorPath(workspace.id, relative, line).catch((e) =>
+        setMessage(errorMessage(e)),
+      );
     } catch (e) {
       setMessage(errorMessage(e));
     }
@@ -588,6 +691,7 @@ export default function App() {
               nothing the reader could act on. */}
           <button
             className="profile"
+            aria-label={cloud.me ? "Compte CoreTrace" : "Se connecter"}
             onClick={() => (cloud.me ? setPage("settings") : setLogin(true))}
           >
             <span className="avatar">
@@ -639,15 +743,13 @@ export default function App() {
                 >
                   <FolderPlus size={15} />
                 </button>
-                {workspaces.length > 1 && (
-                  <button
-                    className="text-button"
-                    title={`Fermer ${workspace.name}`}
-                    onClick={() => void closeFolder(workspace.id)}
-                  >
-                    <X size={15} />
-                  </button>
-                )}
+                <button
+                  className="text-button"
+                  title={`Fermer ${workspace.name}`}
+                  onClick={() => void closeFolder(workspace.id)}
+                >
+                  <X size={15} />
+                </button>
               </>
             )}
           </div>
@@ -810,37 +912,77 @@ export default function App() {
             />
           )}
           <div className="workspace-host" hidden={page !== "workspace"}>
-            {workspace ? (
-              <Suspense
-                fallback={<div className="empty">Chargement de l’éditeur…</div>}
-              >
-                <WorkspaceEditor
-                  key={workspace.id}
-                  ref={editor}
-                  workspace={workspace}
-                  workspaces={workspaces}
-                  openIn={(id, path) => {
-                    // Opening a file from another folder brings that folder to
-                    // the front with the file already open, which is what
-                    // clicking it means.
-                    const remembered = openTabs.current[id];
-                    const paths = remembered?.paths.includes(path)
-                      ? remembered.paths
-                      : [...(remembered?.paths ?? []), path];
-                    openTabs.current[id] = { paths, active: path };
-                    void switchTo(id);
-                  }}
-                  restore={openTabs.current[workspace.id]}
-                  tabsChanged={(paths, active) => {
-                    openTabs.current[workspace.id] = { paths, active };
-                  }}
-                  dirtyChanged={setDirty}
-                  run={(path) => void newAnalysis(path)}
-                  busy={analysisBusy}
-                  notify={setMessage}
-                />
-              </Suspense>
-            ) : (
+            {workspaces
+              .filter(
+                (folder) =>
+                  visited.has(folder.id) ||
+                  (page === "workspace" && workspace?.id === folder.id),
+              )
+              .map((folder) => (
+                <div
+                  key={folder.id}
+                  className="workspace-host"
+                  hidden={folder.id !== workspace?.id}
+                >
+                  <Suspense
+                    fallback={
+                      <div className="empty">Chargement de l’éditeur…</div>
+                    }
+                  >
+                    <WorkspaceEditor
+                      ref={(handle) => {
+                        if (!handle) {
+                          editorHandles.current.delete(folder.id);
+                          return;
+                        }
+                        editorHandles.current.set(folder.id, handle);
+                      }}
+                      onReady={() => {
+                        const pending = pendingOpen.current.get(folder.id);
+                        if (!pending) return;
+                        pendingOpen.current.delete(folder.id);
+                        void openEditorPath(
+                          folder.id,
+                          pending.path,
+                          pending.line,
+                        ).then(pending.resolve, pending.reject);
+                      }}
+                      workspace={folder}
+                      workspaces={workspaces}
+                      visible={
+                        page === "workspace" && folder.id === workspace?.id
+                      }
+                      openIn={async (id, path) => {
+                        if (await switchTo(id)) {
+                          void openEditorPath(id, path).catch((e) =>
+                            setMessage(errorMessage(e)),
+                          );
+                        }
+                      }}
+                      restore={openTabs.current[folder.id]}
+                      tabsChanged={(paths, active) => {
+                        const tabs = { paths, active };
+                        openTabs.current[folder.id] = tabs;
+                        editorSession.current.tabs[folder.path] = tabs;
+                        rememberContext();
+                      }}
+                      dirtyChanged={(value) => {
+                        setDirtyRoots((old) => {
+                          if (old.has(folder.id) === value) return old;
+                          const next = new Set(old);
+                          if (value) next.add(folder.id);
+                          else next.delete(folder.id);
+                          return next;
+                        });
+                      }}
+                      run={(path) => void newAnalysis(path)}
+                      busy={analysisBusy}
+                      notify={setMessage}
+                    />
+                  </Suspense>
+                </div>
+              ))}
+            {!workspace && (
               <div className="empty centered">
                 <Code2 size={45} />
                 <h1>Un espace pour votre code.</h1>
@@ -1041,7 +1183,14 @@ export default function App() {
           installing={installing}
           preparing={preparing}
           dirty={dirty}
-          fileDirty={!!(launch.file && editor.current?.hasDrafts(launch.file))}
+          fileDirty={
+            !!(
+              launch.file &&
+              editorHandles.current
+                .get(launch.workspace.id)
+                ?.hasDrafts(launch.file)
+            )
+          }
           org={cloud.me ? cloud.org : undefined}
           launchError={launchError}
           runAnalysis={runAnalysis}
