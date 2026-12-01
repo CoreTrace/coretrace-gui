@@ -428,6 +428,7 @@ it("keeps locationless messages selectable and preserves filters when a report i
       message: "No location",
     },
     {
+      id: "original-tool/0",
       rule: "s",
       level: "error",
       path: "main.c",
@@ -452,8 +453,22 @@ it("keeps locationless messages selectable and preserves filters when a report i
   );
   await user.click(screen.getByRole("button", { name: "main.c:14" }));
   first.unmount();
+  const finishedLater = Array.from({ length: 60 }, (_, i) => ({
+    id: `new-tool/${i}`,
+    rule: "extra",
+    level: "error",
+    path: "other.c",
+    line: i + 1,
+    tool: "ctrace",
+    message: "Downloaded later",
+  }));
   render(
-    <Findings findings={findings} open={open} view={view} restoreFocus={1} />,
+    <Findings
+      findings={[...finishedLater, ...findings]}
+      open={open}
+      view={view}
+      restoreFocus={1}
+    />,
   );
   expect(
     (screen.getByLabelText("Filtrer par sévérité") as HTMLSelectElement).value,
@@ -464,4 +479,68 @@ it("keeps locationless messages selectable and preserves filters when a report i
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "main.c:14" }),
   );
+});
+
+it("reuses a report within an account and organisation and refreshes it across either boundary", async () => {
+  const job = {
+    id: "shared-id",
+    status: "completed",
+    created_at: "2026-09-01T10:00:00Z",
+    runs: [{ id: "shared-run", tool: "ctrace", execution_status: "finished" }],
+  } as unknown as NonNullable<
+    React.ComponentProps<typeof Analyses>["selected"]
+  >;
+  vi.mocked(desktop.readCloud).mockResolvedValue(job as never);
+  const response = (message: string) => ({
+    kind: "available",
+    text: JSON.stringify({ findings: [{ message }] }),
+  });
+  const report = vi
+    .fn()
+    .mockResolvedValueOnce(response("First account report"))
+    .mockResolvedValueOnce(response("Second account report"))
+    .mockResolvedValueOnce(response("Second organisation report"));
+  (desktop as unknown as { report: unknown }).report = report;
+  const panel = (userId: string, org: string, selected: typeof job | null) => (
+    <ConfirmProvider>
+      <Analyses
+        cloud={{ ...cloud, me: { ...cloud.me!, user_id: userId }, org }}
+        selected={selected}
+        select={vi.fn()}
+        initialRepository={null}
+        initialRef=""
+        clearDraft={vi.fn()}
+        notify={vi.fn()}
+        openFinding={vi.fn()}
+        local={null}
+        localRunning={false}
+        openWorkspace={vi.fn()}
+        newAnalysis={vi.fn()}
+        cloudRun={idleRun}
+        localHistory={[]}
+        showLocalRun={vi.fn()}
+        reportedRuns={new Set()}
+        markReported={vi.fn()}
+        login={vi.fn()}
+      />
+    </ConfirmProvider>
+  );
+  const view = render(panel("a", "org-1", job));
+  await screen.findByText("First account report");
+  view.rerender(panel("a", "org-1", null));
+  view.rerender(panel("a", "org-1", job));
+  await screen.findByText("First account report");
+  expect(report).toHaveBeenCalledTimes(1);
+
+  view.rerender(panel("b", "org-1", job));
+  await screen.findByText("Second account report");
+  expect(screen.queryByText("First account report")).toBeNull();
+  view.rerender(panel("b", "org-2", job));
+  await screen.findByText("Second organisation report");
+  expect(screen.queryByText("Second account report")).toBeNull();
+  expect(report.mock.calls.map(([org]) => org)).toEqual([
+    "org-1",
+    "org-1",
+    "org-2",
+  ]);
 });

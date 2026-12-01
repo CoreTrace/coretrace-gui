@@ -95,6 +95,19 @@ const defaultView = (): FindingsView => ({
   selected: "",
 });
 
+function findingKey(finding: Finding): string {
+  return (
+    finding.id ??
+    JSON.stringify([
+      finding.tool,
+      finding.path,
+      finding.line,
+      finding.rule,
+      finding.message,
+    ])
+  );
+}
+
 export function Findings({
   findings,
   open,
@@ -123,16 +136,6 @@ export function Findings({
     if (view) Object.assign(view, next);
     setFilters(next);
   };
-  useEffect(() => {
-    if (!restoreFocus || restored.current === restoreFocus || !selected) return;
-    const target = section.current?.querySelector<HTMLButtonElement>(
-      '[data-selected="true"]',
-    );
-    if (target) {
-      restored.current = restoreFocus;
-      target.focus();
-    }
-  }, [findings, restoreFocus, selected]);
   const query = search.trim().toLowerCase();
   const { groups, matchCount } = useMemo(() => {
     const bySeverity = new Map<string, Finding[]>(
@@ -167,6 +170,26 @@ export function Findings({
   const currentPage = Math.min(page, lastPage);
   const start = currentPage * FINDINGS_PER_PAGE;
   const end = Math.min(start + FINDINGS_PER_PAGE, matchCount);
+  useEffect(() => {
+    if (!restoreFocus || restored.current === restoreFocus || !selected) return;
+    const target = section.current?.querySelector<HTMLButtonElement>(
+      '[data-selected="true"]',
+    );
+    if (target) {
+      restored.current = restoreFocus;
+      target.focus();
+      return;
+    }
+    for (const group of groups) {
+      const row = group.findings.findIndex(
+        (finding) => findingKey(finding) === selected,
+      );
+      if (row === -1) continue;
+      const selectedPage = Math.floor((group.start + row) / FINDINGS_PER_PAGE);
+      if (selectedPage !== currentPage) update({ page: selectedPage });
+      break;
+    }
+  }, [groups, currentPage, restoreFocus, selected]);
   const filtered = !!(query || severity || tool);
   return (
     <section ref={section}>
@@ -276,16 +299,12 @@ export function Findings({
               {GROUP[level]} · {group.length}
             </h3>
             {group.slice(first, last).map((f, i) => {
-              const key = JSON.stringify([
-                f.tool,
-                f.path,
-                f.line,
-                f.rule,
-                f.message,
-                first + i,
-              ]);
+              const key = findingKey(f);
               return (
-                <article className={`finding ${f.level}`} key={key}>
+                <article
+                  className={`finding ${f.level}`}
+                  key={f.id ?? `${key}/${first + i}`}
+                >
                   <div className="inline">
                     <span
                       className={`mark ${f.level}`}
@@ -423,7 +442,12 @@ function JobDetail({
       }
       try {
         if (!mounted.current) return;
-        const findings = await parser.parse(result.text, run.tool, "cloud");
+        const findings = await parser.parse(
+          result.text,
+          run.tool,
+          "cloud",
+          run.id,
+        );
         if (!mounted.current) return;
         cache.put(key, findings, result.text);
         changeReport(run.id, { kind: "valid", findings });

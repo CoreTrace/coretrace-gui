@@ -6,6 +6,7 @@ export type ParseRequest = {
   text: string;
   tool: string | undefined;
   origin: "local" | "cloud";
+  prefix: string;
 };
 export type ParseResponse = { id: number } & (
   { findings: Finding[] } | { error: string }
@@ -26,9 +27,15 @@ export class ReportParser {
     text: string,
     tool: string | undefined,
     origin: "local" | "cloud",
+    prefix = "",
   ): Promise<Finding[]> {
     if (typeof Worker === "undefined") {
-      return Promise.resolve().then(() => parseFindings(text, tool, origin));
+      return Promise.resolve().then(() =>
+        parseFindings(text, tool, origin).map((finding, i) => ({
+          ...finding,
+          id: `${prefix}/${i}`,
+        })),
+      );
     }
     if (!this.worker) {
       this.worker = new Worker(
@@ -49,7 +56,13 @@ export class ReportParser {
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       try {
-        worker.postMessage({ id, text, tool, origin } satisfies ParseRequest);
+        worker.postMessage({
+          id,
+          text,
+          tool,
+          origin,
+          prefix,
+        } satisfies ParseRequest);
       } catch (e) {
         this.pending.delete(id);
         reject(e);

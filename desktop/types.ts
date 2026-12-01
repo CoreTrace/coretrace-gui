@@ -105,6 +105,7 @@ export type FindingSource =
   | { kind: "unknown" };
 
 export interface Finding {
+  id?: string;
   rule: string;
   level: string;
   path: string;
