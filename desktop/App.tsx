@@ -858,6 +858,7 @@ export default function App() {
             <strong>
               {quote.ctu.toLocaleString("fr-FR")} CTU seront débités
             </strong>
+            <small>Rien n’a encore été débité pour cette analyse.</small>
             <small>{quoteDetails(quote)}</small>
           </span>
           <button

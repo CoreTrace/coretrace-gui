@@ -109,7 +109,7 @@ suite("useCloudRun", () => {
     expect(result.current.phase).toEqual(phase);
     expect(result.current.busy).toBe(true);
 
-    phase = { phase: "quoted", job: "job", ctu: 1, deadline: "" };
+    phase = { phase: "quoted", job: "job", org: "org", ctu: 1, deadline: null };
     await act(async () => {
       resolveStart();
       expect(await start).toBe(true);
@@ -121,7 +121,7 @@ suite("useCloudRun", () => {
 
     let confirm: Promise<boolean>;
     act(() => {
-      confirm = result.current.approve("org");
+      confirm = result.current.approve("job");
     });
     phase = { phase: "running", job: "job" };
     await advance(1000);
@@ -143,6 +143,32 @@ suite("useCloudRun", () => {
     expect(status).toHaveBeenCalledTimes(donePolls);
   });
 
+  it("expires a parked quote at the deadline without polling for it", async () => {
+    vi.useFakeTimers();
+    const status = vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
+      phase: "quoted",
+      org: "alpha",
+      job: "job-1",
+      ctu: 0,
+      deadline: new Date(Date.now() + 3000).toISOString(),
+    });
+    const notify = vi.fn();
+    const { result } = renderHook(() =>
+      useCloudRun({ notify, onFinished: vi.fn() }),
+    );
+    await advance(0);
+    await advance(2999);
+    expect(result.current.phase.phase).toBe("quoted");
+    await advance(1);
+    expect(result.current.phase).toEqual({
+      phase: "expired",
+      org: "alpha",
+      job: "job-1",
+    });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
   it("recovers a failed status refresh after cancelling a parked quote", async () => {
     vi.useFakeTimers();
     const status = vi.mocked(desktop.cloudRunStatus);
@@ -150,7 +176,8 @@ suite("useCloudRun", () => {
       phase: "quoted",
       job: "job",
       ctu: 1,
-      deadline: "",
+      org: "org",
+      deadline: null,
     } as const;
     const cancelled = { phase: "cancelled", spent: false } as const;
     status
@@ -165,7 +192,7 @@ suite("useCloudRun", () => {
     expect(result.current.phase).toEqual(quote);
 
     await act(async () => {
-      expect(await result.current.cancel("org")).toBe(true);
+      expect(await result.current.cancel("job")).toBe(true);
     });
     expect(result.current.phase).toEqual(quote);
     expect(result.current.busy).toBe(false);

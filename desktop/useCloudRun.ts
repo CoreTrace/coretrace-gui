@@ -152,9 +152,12 @@ export function useCloudRun({
       clearTimeout(timer);
       const remaining = Date.parse(deadline) - Date.now();
       if (remaining <= 0) {
-        setPhase((current) =>
-          current.phase === "quoted" && current.job === quoteJob
-            ? { phase: "expired", job: quoteJob, org: quoteOrg }
+        setStatus((current) =>
+          current?.phase.phase === "quoted" && current.phase.job === quoteJob
+            ? {
+                ...current,
+                phase: { phase: "expired", job: quoteJob, org: quoteOrg },
+              }
             : current,
         );
       } else {
