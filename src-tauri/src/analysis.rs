@@ -1,3 +1,4 @@
+use crate::local_tool_options::{capabilities, LocalToolCapabilities, LocalToolOverrides};
 use crate::workspace::{resolve, root, WorkspaceState};
 use serde::{de, Deserialize, Serialize};
 use std::{
@@ -36,6 +37,8 @@ pub struct AnalysisState {
 pub struct AnalysisOptions {
     config: Option<PathBuf>,
     compile_commands: Option<PathBuf>,
+    #[serde(skip)]
+    overrides: LocalToolOverrides,
 }
 
 // Keep canonical paths for filesystem authorization; normalize only at the CLI boundary.
@@ -612,12 +615,30 @@ fn read_report(
     (None, coverage, false)
 }
 #[tauri::command]
+pub async fn local_tool_capabilities(
+    state: tauri::State<'_, AnalysisState>,
+) -> Result<LocalToolCapabilities, String> {
+    let executable = state.executable.lock().map_err(|e| e.to_string())?.clone();
+    let config = state
+        .options
+        .lock()
+        .map_err(|e| e.to_string())?
+        .config
+        .clone();
+    match executable {
+        Some(executable) => Ok(capabilities(&executable, config.as_deref()).await),
+        None => Ok(LocalToolCapabilities::default()),
+    }
+}
+
+#[tauri::command]
 pub async fn analyse_local(
     app: tauri::AppHandle,
     state: tauri::State<'_, AnalysisState>,
     workspace: tauri::State<'_, WorkspaceState>,
     workspace_id: String,
     path: String,
+    overrides: Option<LocalToolOverrides>,
 ) -> Result<ResultView, String> {
     let root = root(&workspace, &workspace_id)?;
     let input = resolve(&root, &path)?;
@@ -631,8 +652,14 @@ pub async fn analyse_local(
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or("Choose the installed ctrace executable in Settings first")?;
-    let receiver = state.child_cancellation()?.ok_or("Analysis was stopped")?;
-    let options = state.options.lock().map_err(|e| e.to_string())?.clone();
+    let mut receiver = state.child_cancellation()?.ok_or("Analysis was stopped")?;
+    let mut options = state.options.lock().map_err(|e| e.to_string())?.clone();
+    if let Some(overrides) = overrides {
+        options.overrides = tokio::select! {
+            _ = &mut receiver => return Err("Analysis was stopped".into()),
+            result = overrides.validate(&executable, options.config.as_deref()) => result?,
+        };
+    }
     let started_at = crate::settings::now_unix();
     let mut view = run_analysis(&executable, &root, &input, &options, receiver).await?;
     let history = view.as_history(started_at, path, 1);
@@ -719,6 +746,7 @@ async fn run_analysis_with_database(
     } else {
         command.arg("--static");
     }
+    options.overrides.apply(&mut command);
     command.arg("--compile-commands").arg(tool_path(database));
     command
         .arg("--input")
@@ -959,6 +987,7 @@ pub async fn analyse_local_folder(
     state: tauri::State<'_, AnalysisState>,
     workspace: tauri::State<'_, WorkspaceState>,
     workspace_id: String,
+    overrides: Option<LocalToolOverrides>,
 ) -> Result<ResultView, String> {
     let root = root(&workspace, &workspace_id)?;
     let _running = state.begin()?;
@@ -968,11 +997,19 @@ pub async fn analyse_local_folder(
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or("Choose the installed ctrace executable in Settings first")?;
-    let options = state
+    let mut options = state
         .options
         .lock()
         .map_err(|error| error.to_string())?
         .clone();
+    if let Some(overrides) = overrides {
+        options.overrides = overrides
+            .validate(&executable, options.config.as_deref())
+            .await?;
+        if state.stopped.load(Ordering::Acquire) {
+            return Err("Analysis was stopped".into());
+        }
+    }
     let started_at = crate::settings::now_unix();
     let run_id = uuid::Uuid::new_v4().to_string();
     let artifacts = artifact_root(&app)?.join(&run_id);
@@ -1528,6 +1565,7 @@ mod tests {
         let options = AnalysisOptions {
             config: Some(config.canonicalize().unwrap()),
             compile_commands: Some(database.canonicalize().unwrap()),
+            ..AnalysisOptions::default()
         };
         let result = run_analysis(&executable, dir.path(), &input, &options, receiver)
             .await
@@ -1647,17 +1685,29 @@ mod tests {
         let input = dir.path().join("main.c");
         std::fs::write(&input, "int main() {}").unwrap();
         let stored = executable.canonicalize().unwrap();
+        let overrides = LocalToolOverrides {
+            stack_limit: Some(65536),
+            smt_timeout_ms: Some(100),
+        }
+        .validate(&stored, None)
+        .await
+        .unwrap();
         let (_sender, receiver) = oneshot::channel();
         let result = run_analysis(
             &stored,
             dir.path(),
             &input.canonicalize().unwrap(),
-            &AnalysisOptions::default(),
+            &AnalysisOptions {
+                overrides,
+                ..AnalysisOptions::default()
+            },
             receiver,
         )
         .await
         .unwrap();
         assert_eq!(result.exit_code, Some(1));
+        assert!(result.stdout.contains("--stack-limit 65536"));
+        assert!(result.stdout.contains("--smt-timeout-ms 100"));
     }
     #[cfg(windows)]
     #[test]

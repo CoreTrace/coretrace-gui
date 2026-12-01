@@ -1,7 +1,6 @@
 import { msg } from "./i18n";
 import { useLanguage } from "./useLanguage";
 import { QuoteDecision } from "./components/QuoteDecision";
-import type { ConfigPayload } from "./toolOptions";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -26,7 +25,11 @@ import { invalidateCoverage } from "./components/ToolCoverage";
 import { DesktopUpdate } from "./components/DesktopUpdate";
 import { Dialog, useConfirm } from "./components/Dialog";
 import { isLocalSource } from "./launch";
-import { AnalysisLaunch, type LaunchTarget } from "./features/AnalysisLaunch";
+import {
+  AnalysisLaunch,
+  type LaunchOptions,
+  type LaunchTarget,
+} from "./features/AnalysisLaunch";
 import { describe, running, useCloudRun } from "./useCloudRun";
 import { Login } from "./components/Login";
 import { Dashboard } from "./features/Dashboard";
@@ -594,7 +597,7 @@ export default function App() {
     mode: "local" | "cloud",
     path?: string,
     tools: string[] = [],
-    options?: { cloud?: ConfigPayload },
+    options?: LaunchOptions,
   ) => {
     if (!launch || analysisBusy) return;
     const target = launch.workspace;
@@ -633,9 +636,14 @@ export default function App() {
       setLocalActivity({ workspace: target, path });
       setLocal(null);
       try {
-        const result = path
-          ? await desktop.analyseLocal(target.id, path)
-          : await desktop.analyseLocalFolder(target.id);
+        const overrides = options?.local;
+        const result = overrides
+          ? path
+            ? await desktop.analyseLocal(target.id, path, overrides)
+            : await desktop.analyseLocalFolder(target.id, overrides)
+          : path
+            ? await desktop.analyseLocal(target.id, path)
+            : await desktop.analyseLocalFolder(target.id);
         if (activeWorkspace.current === target.id) setLocal(result);
       } catch (e) {
         setLocalActivity({ workspace: target, path, error: errorMessage(e) });

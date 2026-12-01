@@ -3,6 +3,7 @@ mod analysis;
 mod cloud;
 mod cloud_run;
 mod github;
+mod local_tool_options;
 mod pack;
 mod settings;
 mod support;
@@ -45,6 +46,7 @@ pub fn run() {
             analysis::analysis_options,
             analysis::choose_analysis_file,
             analysis::analyse_local,
+            analysis::local_tool_capabilities,
             analysis::analyse_local_folder,
             analysis::local_analysis_progress,
             analysis::open_local_artifacts,

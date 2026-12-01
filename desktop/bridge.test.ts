@@ -109,3 +109,25 @@ it("sends selected cloud tools and the version 2 option envelope through IPC", a
     tools: [],
   });
 });
+
+it("sends the same typed local overrides for single-file and folder analysis", async () => {
+  isTauri.mockReturnValue(true);
+  invoke.mockResolvedValue(undefined);
+  const { desktop } = await import("./bridge");
+  const overrides = { stackLimit: 65536, smtTimeoutMs: 100 };
+  await desktop.analyseLocal("w1", "main.c", overrides);
+  expect(invoke).toHaveBeenLastCalledWith("analyse_local", {
+    workspaceId: "w1",
+    path: "main.c",
+    overrides,
+  });
+  await desktop.analyseLocalFolder("w1", overrides);
+  expect(invoke).toHaveBeenLastCalledWith("analyse_local_folder", {
+    workspaceId: "w1",
+    overrides,
+  });
+  await desktop.analyseLocalFolder("w1");
+  expect(invoke).toHaveBeenLastCalledWith("analyse_local_folder", {
+    workspaceId: "w1",
+  });
+});

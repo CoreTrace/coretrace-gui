@@ -1,6 +1,6 @@
 import { msg } from "../i18n";
 import { planFor } from "../cloudTools";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   buildConfigPayload,
   schemaFields,
@@ -8,12 +8,52 @@ import {
   type ConfigState,
 } from "../toolOptions";
 import { hasOptionErrors, ToolOptionsEditor } from "./ToolOptionsEditor";
-import type { AnalyserStatus } from "../bridge";
+import {
+  desktop,
+  errorMessage,
+  type AnalyserStatus,
+  type LocalToolCapabilities,
+  type LocalToolOverrides,
+} from "../bridge";
 import { ToolCoverage } from "../components/ToolCoverage";
 import { Dialog } from "../components/Dialog";
 import { downloadSize } from "../launch";
 import type { Plan, Tool, ToolStatus, Workspace } from "../types";
 import { CloudToolPicker, useToolSelection } from "./CloudToolPicker";
+
+const LOCAL_STACK = "stack-analyzer";
+const LOCAL_FIELDS = schemaFields(
+  {
+    properties: {
+      stackLimit: {
+        type: "integer",
+        minimum: 1,
+        maximum: Number.MAX_SAFE_INTEGER,
+      },
+      smtTimeoutMs: { type: "integer", minimum: 1, maximum: 4_294_967_295 },
+    },
+  },
+  {
+    stackLimit: {
+      label: "Limite de pile",
+      unit: "octets",
+      group: "Stack Analyzer",
+      order: 0,
+    },
+    smtTimeoutMs: {
+      label: "Délai SMT",
+      unit: "ms",
+      group: "Stack Analyzer",
+      advanced: true,
+      order: 1,
+    },
+  },
+);
+
+export type LaunchOptions = {
+  cloud?: ConfigPayload;
+  local?: LocalToolOverrides;
+};
 
 export type LaunchTarget = { workspace: Workspace; file?: string };
 
@@ -58,7 +98,7 @@ export function AnalysisLaunch({
     mode: "local" | "cloud",
     file?: string,
     tools?: string[],
-    options?: { cloud?: ConfigPayload },
+    options?: LaunchOptions,
   ) => Promise<void>;
   refreshAnalyser: () => Promise<void>;
   chooseLocalAnalyser: () => Promise<void>;
@@ -72,7 +112,64 @@ export function AnalysisLaunch({
     analyserInfo?.available ||
     installing
   );
-  const localDisabled = preparing || !!analyserInfo?.prerequisite;
+  const analyserPath = analyserInfo?.path;
+  const [capability, setCapability] = useState<{
+    path: string;
+    settings?: LocalToolCapabilities;
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!analyserPath) return;
+    let active = true;
+    void Promise.resolve()
+      .then(() => desktop.localToolCapabilities())
+      .then(
+        (settings) => {
+          if (active) setCapability({ path: analyserPath, settings });
+        },
+        (e) => {
+          if (active)
+            setCapability({ path: analyserPath, error: errorMessage(e) });
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [analyserPath, analyserInfo?.installedVersion]);
+  const detected = capability?.path === analyserPath ? capability : undefined;
+  const supported = detected?.settings;
+  const localFields = supported
+    ? LOCAL_FIELDS.filter(
+        (field) => supported[field.name as "stackLimit" | "smtTimeoutMs"],
+      )
+    : [];
+  const localTools =
+    localFields.length && supported?.version
+      ? [{ id: LOCAL_STACK, version: supported.version, fields: localFields }]
+      : [];
+  const [localDraft, setLocalDraft] = useState<{
+    path?: string | null;
+    settings: ConfigState;
+  }>();
+  const localSettings =
+    localDraft?.path === analyserPath ? (localDraft?.settings ?? {}) : {};
+  const runLocal = (file?: string) => {
+    const values = localFields.map(
+      (field) =>
+        [field.name, localSettings[LOCAL_STACK]?.[field.name]] as const,
+    );
+    const overrides = Object.fromEntries(
+      values.filter(([, value]) => typeof value === "number"),
+    );
+    if (Object.keys(overrides).length)
+      void runAnalysis("local", file, undefined, { local: overrides });
+    else if (file) void runAnalysis("local", file);
+    else void runAnalysis("local");
+  };
+  const localDisabled =
+    preparing ||
+    !!analyserInfo?.prerequisite ||
+    hasOptionErrors(localTools, localSettings);
   const selection = useToolSelection(launch.workspace, cloudTools, cloudScope);
   const configScope = JSON.stringify([
     cloudScope,
@@ -205,6 +302,25 @@ export function AnalysisLaunch({
             <p role="alert">{analyserInfo.managedError}</p>
           )}
           <ToolCoverage analyser={analyserInfo?.path ?? ""} />
+          <ToolOptionsEditor
+            tools={localTools}
+            state={localSettings}
+            change={(settings) =>
+              setLocalDraft({ path: analyserPath, settings })
+            }
+            disabled={preparing}
+          />
+          {detected?.error && (
+            <p className="muted small">
+              Options locales indisponibles · {detected.error}
+            </p>
+          )}
+          {supported && !localTools.length && (
+            <p className="muted small">
+              Aucun paramètre de pile compatible avec cet analyseur et cette
+              configuration.
+            </p>
+          )}
           {dirty && (
             <p>
               {msg(
@@ -217,7 +333,7 @@ export function AnalysisLaunch({
               <button
                 className="primary"
                 disabled={localDisabled}
-                onClick={() => void runAnalysis("local")}
+                onClick={() => runLocal()}
               >
                 {analyserInfo?.path
                   ? dirty
@@ -230,7 +346,7 @@ export function AnalysisLaunch({
               {launch.file && (
                 <button
                   disabled={localDisabled}
-                  onClick={() => void runAnalysis("local", launch.file)}
+                  onClick={() => runLocal(launch.file)}
                 >
                   {analyserInfo?.path
                     ? fileDirty

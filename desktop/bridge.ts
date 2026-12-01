@@ -30,6 +30,15 @@ export interface AnalyserStatus {
   prerequisite?: string | null;
   managedError?: string | null;
 }
+export interface LocalToolCapabilities {
+  version: string | null;
+  stackLimit: boolean;
+  smtTimeoutMs: boolean;
+}
+export interface LocalToolOverrides {
+  stackLimit?: number;
+  smtTimeoutMs?: number;
+}
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!native)
     return Promise.reject(
@@ -131,12 +140,25 @@ export const desktop = {
   localHistoryReport: (workspaceId: string, runId: string) =>
     call<string | null>("local_history_report", { workspaceId, runId }),
   /** Analyses every source file in the open folder, one after another. */
-  analyseLocalFolder: (workspaceId: string) =>
-    call<LocalResult>("analyse_local_folder", { workspaceId }),
+  analyseLocalFolder: (workspaceId: string, overrides?: LocalToolOverrides) =>
+    call<LocalResult>("analyse_local_folder", {
+      workspaceId,
+      ...(overrides ? { overrides } : {}),
+    }),
   localAnalysisProgress: () =>
     call<LocalFolderProgress | null>("local_analysis_progress"),
-  analyseLocal: (workspaceId: string, path: string) =>
-    call<LocalResult>("analyse_local", { workspaceId, path }),
+  analyseLocal: (
+    workspaceId: string,
+    path: string,
+    overrides?: LocalToolOverrides,
+  ) =>
+    call<LocalResult>("analyse_local", {
+      workspaceId,
+      path,
+      ...(overrides ? { overrides } : {}),
+    }),
+  localToolCapabilities: () =>
+    call<LocalToolCapabilities>("local_tool_capabilities"),
   /** Every file of the folder, relative, for finding one by name. */
   allFiles: (workspaceId: string) =>
     call<{ paths: string[]; partial: boolean }>("list_all_files", {

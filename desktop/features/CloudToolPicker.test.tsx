@@ -1,13 +1,17 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { desktop } from "../bridge";
+import { desktop, type AnalyserStatus } from "../bridge";
 import type { Plan, Tool } from "../types";
 import { AnalysisLaunch } from "./AnalysisLaunch";
 
 vi.mock("../bridge", () => ({
   native: true,
-  desktop: { allFiles: vi.fn(), probeTools: () => Promise.resolve([]) },
+  desktop: {
+    allFiles: vi.fn(),
+    probeTools: () => Promise.resolve([]),
+    localToolCapabilities: vi.fn(),
+  },
   errorMessage: (e: unknown) => String(e),
 }));
 
@@ -79,6 +83,7 @@ function launch(
   cloudTools: Tool[] = COMMUNITY,
   cloudPlans: Plan[] = PLANS,
   workspace = ALPHA,
+  analyserInfo: AnalyserStatus | null = null,
 ) {
   const runAnalysis = vi.fn(() => Promise.resolve());
   render(
@@ -86,7 +91,7 @@ function launch(
       launch={{
         workspace,
       }}
-      analyserInfo={null}
+      analyserInfo={analyserInfo}
       analyserError=""
       installing={false}
       preparing={false}
@@ -397,4 +402,32 @@ it("locks an entitlement-gated option when rights could not be established", asy
   expect(screen.queryByText(/runtime/)).toBeNull();
   await userEvent.click(send());
   expect(submit).toHaveBeenLastCalledWith("cloud", undefined, []);
+});
+
+it("offers only settings supported by the installed local analyser and invokes the local path", async () => {
+  vi.mocked(desktop.allFiles).mockResolvedValue({ paths: [], partial: false });
+  vi.mocked(desktop.localToolCapabilities).mockResolvedValue({
+    version: "v0.85.0",
+    stackLimit: true,
+    smtTimeoutMs: false,
+  });
+  const invoke = launch([], [], ALPHA, {
+    available: null,
+    installedVersion: "v0.85.0",
+    path: "/opt/ctrace/bin/ctrace",
+    received: null,
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("stack-analyzer · v0.85.0"));
+  const limit = screen.getByRole("textbox", { name: "Limite de pile" });
+  expect(screen.queryByRole("textbox", { name: "Délai SMT" })).toBeNull();
+  const run = screen.getByRole("button", { name: "Analyser le dossier" });
+  await user.type(limit, "0");
+  expect(run).toHaveProperty("disabled", true);
+  await user.clear(limit);
+  await user.type(limit, "65536");
+  await user.click(run);
+  expect(invoke).toHaveBeenLastCalledWith("local", undefined, undefined, {
+    local: { stackLimit: 65536 },
+  });
 });
