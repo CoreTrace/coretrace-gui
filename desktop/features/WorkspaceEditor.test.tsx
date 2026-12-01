@@ -538,11 +538,19 @@ it("announces and opens the 40th option by keyboard, then accepts a direct path"
   const input = screen.getByRole("combobox", { name: "Nom du fichier" });
   expect(document.activeElement).toBe(input);
   await screen.findByRole("option", { name: /file-40\.ts/ });
-  await user.keyboard("{ArrowDown>39}");
+  const announcement = screen.getByRole("status", {
+    name: "Fichier sélectionné",
+  });
+  for (let i = 0; i < 39; i++)
+    fireEvent.keyDown(input, { key: "ArrowDown", repeat: i > 0 });
+  expect(announcement.textContent).toBe("");
   const active = document.getElementById(
     input.getAttribute("aria-activedescendant")!,
   );
   expect(active?.textContent).toContain("src/file-40.ts");
+  await waitFor(() => {
+    expect(announcement.textContent).toBe("src/file-40.ts");
+  });
   await user.keyboard("{Enter}");
   await waitFor(() =>
     expect(desktop.read).toHaveBeenCalledWith("workspace-1", "src/file-40.ts"),

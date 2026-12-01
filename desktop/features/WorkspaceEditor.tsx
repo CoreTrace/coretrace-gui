@@ -422,7 +422,23 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     const quickReturnFocus = useRef<HTMLElement | null>(null);
     const pendingFocus = useRef<string | null>(null);
     const [query, setQuery] = useState("");
-    const [cursor, setCursor] = useState(0);
+    const [cursor, setCursorState] = useState(0);
+    const cursorRef = useRef(0);
+    const setCursor = (next: number) => {
+      cursorRef.current = next;
+      setCursorState(next);
+    };
+    const [quickAnnouncement, setQuickAnnouncement] = useState("");
+    const quickAnnouncementTimer =
+      useRef<ReturnType<typeof setTimeout>>(undefined);
+    const clearQuickAnnouncement = () => {
+      clearTimeout(quickAnnouncementTimer.current);
+      setQuickAnnouncement("");
+    };
+    useEffect(
+      () => () => clearTimeout(quickAnnouncementTimer.current),
+      [quickOpen],
+    );
     const rootRef = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const listeners = useRef<monaco.IDisposable[]>([]);
@@ -455,6 +471,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           : null;
       setQuery("");
       setCursor(0);
+      clearQuickAnnouncement();
       setIndexError("");
       setQuickOpen(true);
     };
@@ -522,6 +539,21 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     useEffect(() => {
       activeOption.current?.scrollIntoView?.({ block: "nearest" });
     }, [cursor, matches]);
+    const announceQuickSelection = (delta: number) => {
+      const next = Math.max(
+        0,
+        Math.min(cursorRef.current + delta, matches.length - 1),
+      );
+      if (next === cursorRef.current) return;
+      setCursor(next);
+      clearTimeout(quickAnnouncementTimer.current);
+      // Some ATs ignore active-descendant events. Announce the final row after
+      // keyboard repeat settles while keeping the combobox focus in the input.
+      quickAnnouncementTimer.current = setTimeout(
+        () => setQuickAnnouncement(matches[next] ?? ""),
+        200,
+      );
+    };
     const directPath = query.trim().replaceAll("\\", "/");
     const focusEditor = (path: string) => {
       const instance = editor.current;
@@ -1133,16 +1165,15 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 onChange={(e) => {
                   setQuery(e.target.value);
                   setCursor(0);
+                  clearQuickAnnouncement();
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
-                    setCursor((c) =>
-                      Math.max(0, Math.min(c + 1, matches.length - 1)),
-                    );
+                    announceQuickSelection(1);
                   } else if (e.key === "ArrowUp") {
                     e.preventDefault();
-                    setCursor((c) => Math.max(c - 1, 0));
+                    announceQuickSelection(-1);
                   } else if (
                     e.key === "Enter" &&
                     (matches[cursor] || directPath)
@@ -1157,6 +1188,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   onClick={() => {
                     setQuery("");
                     setCursor(0);
+                    clearQuickAnnouncement();
                     quickInput.current?.focus();
                   }}
                 >
@@ -1164,6 +1196,13 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 </button>
               )}
             </label>
+            <span
+              className="sr-only"
+              role="status"
+              aria-label="Fichier sélectionné"
+            >
+              {quickAnnouncement}
+            </span>
             {allFiles?.partial && (
               <p role="status" className="muted small">
                 Index partiel. Vous pouvez ouvrir un chemin relatif directement.
