@@ -1,9 +1,9 @@
 use crate::workspace::{resolve, root, WorkspaceState};
-use serde::Serialize;
+use serde::{de, Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{BufWriter, Read, Write},
+    io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -28,6 +28,7 @@ pub struct AnalysisState {
     /// Set when the reader stops a run. A folder is many child processes in
     /// turn, and stopping one of them is not stopping the analysis.
     stopped: Arc<AtomicBool>,
+    folder_progress: Arc<Mutex<Option<FolderProgress>>>,
 }
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -276,6 +277,15 @@ impl AnalysisState {
         *active = Some(sender);
         Ok(Some(receiver))
     }
+
+    fn publish_folder_progress(&self, discovering: bool, counts: FolderCounts) {
+        if let Ok(mut progress) = self.folder_progress.lock() {
+            *progress = Some(FolderProgress {
+                discovering,
+                counts,
+            });
+        }
+    }
 }
 
 impl Drop for Running<'_> {
@@ -286,18 +296,38 @@ impl Drop for Running<'_> {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         *cancel = None;
+        if let Ok(mut progress) = self.0.folder_progress.lock() {
+            *progress = None;
+        }
         self.0.running.store(false, Ordering::Release);
     }
 }
 
 use crate::settings::LocalCoverage as Coverage;
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Copy, Default, Serialize)]
 struct FolderCounts {
     discovered: usize,
     completed: usize,
     skipped: usize,
     failed: usize,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct FolderProgress {
+    discovering: bool,
+    counts: FolderCounts,
+}
+
+#[tauri::command]
+pub fn local_analysis_progress(
+    state: tauri::State<'_, AnalysisState>,
+) -> Result<Option<FolderProgress>, String> {
+    state
+        .folder_progress
+        .lock()
+        .map(|progress| *progress)
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Serialize)]
@@ -502,35 +532,81 @@ fn log_preview(path: &Path) -> String {
     text
 }
 
+#[derive(Deserialize)]
+struct ReportArrays {
+    findings: Option<StreamedArray>,
+    runs: Option<StreamedArray>,
+}
+
+struct StreamedArray;
+
+impl<'de> Deserialize<'de> for StreamedArray {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ArrayVisitor;
+
+        impl<'de> de::Visitor<'de> for ArrayVisitor {
+            type Value = StreamedArray;
+
+            fn expecting(&self, description: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                description.write_str("a report array")
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(
+                self,
+                mut entries: A,
+            ) -> Result<Self::Value, A::Error> {
+                while entries.next_element::<de::IgnoredAny>()?.is_some() {}
+                Ok(StreamedArray)
+            }
+        }
+
+        deserializer.deserialize_seq(ArrayVisitor)
+    }
+}
+
 fn read_report(
     path: &Path,
     stdout: &str,
     stderr: &str,
     cancelled: bool,
-) -> (Option<String>, Coverage) {
+) -> (Option<String>, Coverage, bool) {
     let mut coverage = Coverage::default();
     if cancelled {
         coverage.absent = 1;
-        return (None, coverage);
+        return (None, coverage, false);
     }
-    if let Ok((bytes, false)) = read_prefix(path, REPORT_FILE_BYTES) {
-        if !bytes.iter().all(u8::is_ascii_whitespace) {
+    match read_prefix(path, REPORT_FILE_BYTES) {
+        Ok((bytes, false)) if !bytes.iter().all(u8::is_ascii_whitespace) => {
             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                 if value["findings"].is_array() || value["runs"].is_array() {
                     coverage.valid = 1;
-                    return (String::from_utf8(bytes).ok(), coverage);
+                    return (String::from_utf8(bytes).ok(), coverage, false);
                 }
             }
             coverage.unreadable = 1;
         }
+        Ok((_, true)) => {
+            // Validate the full report without retaining the contents of its arrays.
+            if let Ok(file) = File::open(path) {
+                match serde_json::from_reader::<_, ReportArrays>(BufReader::new(file)) {
+                    Ok(report) if report.findings.is_some() || report.runs.is_some() => {
+                        coverage.valid = 1;
+                        return (None, coverage, true);
+                    }
+                    Err(error) if error.is_io() => {}
+                    _ => coverage.unreadable = 1,
+                }
+            }
+        }
+        _ => {}
     }
     if let Some(report) = sarif_from_output(stdout, stderr) {
         coverage.valid = 1;
         coverage.unreadable = 0;
-        return (Some(report), coverage);
+        return (Some(report), coverage, false);
     }
     coverage.unavailable = usize::from(coverage.unreadable == 0);
-    (None, coverage)
+    (None, coverage, false)
 }
 #[tauri::command]
 pub async fn analyse_local(
@@ -710,8 +786,12 @@ async fn run_analysis_with_database(
     } else {
         (log_preview(&stdout_path), log_preview(&stderr_path))
     };
-    let (report, coverage) = read_report(&report_path, &stdout_text, &stderr_text, cancelled);
-    let warnings = execution_warnings(&stdout_text, &stderr_text, report.is_some());
+    let (report, coverage, oversized) =
+        read_report(&report_path, &stdout_text, &stderr_text, cancelled);
+    let mut warnings = execution_warnings(&stdout_text, &stderr_text, coverage.valid > 0);
+    if oversized {
+        warnings.push("Le rapport est trop volumineux pour l’aperçu.".into());
+    }
     Ok(ResultView {
         run_id: String::new(),
         exit_code: status.code(),
@@ -743,7 +823,7 @@ fn analysable(path: &Path) -> bool {
 ///
 /// The walk is iterative: depth is a property of the reader's project, not
 /// something to trust the call stack with.
-fn source_files(root: &Path, stopped: &AtomicBool) -> Vec<PathBuf> {
+fn source_files(root: &Path, stopped: &AtomicBool, discovered: impl Fn(usize)) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -769,6 +849,7 @@ fn source_files(root: &Path, stopped: &AtomicBool) -> Vec<PathBuf> {
                 }
             } else if kind.is_file() && analysable(&path) {
                 found.push(path);
+                discovered(found.len());
             }
         }
     }
@@ -915,12 +996,20 @@ async fn run_folder(
     options: &AnalysisOptions,
     artifacts: &Path,
 ) -> Result<ResultView, String> {
+    state.publish_folder_progress(true, FolderCounts::default());
     let discovery = {
         let root = root.to_owned();
         let stopped = Arc::clone(&state.stopped);
+        let progress = Arc::clone(&state.folder_progress);
         let explicit_database = options.compile_commands.is_some();
         tokio::task::spawn_blocking(move || {
-            let files = source_files(&root, &stopped);
+            let files = source_files(&root, &stopped, |discovered| {
+                if let Ok(mut guard) = progress.lock() {
+                    if let Some(progress) = guard.as_mut() {
+                        progress.counts.discovered = discovered;
+                    }
+                }
+            });
             let index = if !explicit_database && !files.is_empty() {
                 index_databases(&root, &stopped)
             } else {
@@ -942,6 +1031,7 @@ async fn run_folder(
         discovered: files.len(),
         ..FolderCounts::default()
     };
+    state.publish_folder_progress(false, counts);
     let mut coverage = Coverage::default();
     let mut report = ReportPreview::default();
     let mut stdout = String::new();
@@ -960,6 +1050,8 @@ async fn run_folder(
             .display()
             .to_string();
         if file.to_string_lossy().contains(',') {
+            counts.skipped += 1;
+            state.publish_folder_progress(false, counts);
             record_artifact(
                 &mut manifest,
                 serde_json::json!({
@@ -989,6 +1081,7 @@ async fn run_folder(
             Ok(result) => result,
             Err(reason) => {
                 counts.failed += 1;
+                state.publish_folder_progress(false, counts);
                 coverage.unavailable += 1;
                 exit_code = Some(1);
                 retain_warning(&mut warnings, format!("{name} : {reason}"));
@@ -1002,6 +1095,7 @@ async fn run_folder(
             }
         };
         let status = if result.cancelled {
+            counts.skipped += 1;
             "skipped"
         } else if result.exit_code == Some(0) {
             counts.completed += 1;
@@ -1011,6 +1105,7 @@ async fn run_folder(
             exit_code = result.exit_code;
             "failed"
         };
+        state.publish_folder_progress(false, counts);
         short_log |= append_log_preview(&mut stdout, &name, &result.stdout);
         short_log |= append_log_preview(&mut stderr, &name, &result.stderr);
         if let Some(text) = &result.report {
@@ -1036,6 +1131,7 @@ async fn run_folder(
 
     let cancelled = state.stopped.load(Ordering::Acquire);
     counts.skipped = counts.discovered - counts.completed - counts.failed;
+    state.publish_folder_progress(false, counts);
     coverage.absent += counts.skipped;
     if short_log || report.truncated {
         warnings.insert(0, "Aperçu limité. Les rapports et journaux complets sont conservés dans les fichiers de l’analyse.".into());
@@ -1061,19 +1157,36 @@ async fn run_folder(
     })
 }
 
-#[tauri::command]
-pub fn open_local_artifacts(app: tauri::AppHandle, run_id: String) -> Result<(), String> {
-    let id = uuid::Uuid::parse_str(&run_id).map_err(|error| error.to_string())?;
-    let base = artifact_root(&app)?
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let directory = base
-        .join(id.to_string())
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    if directory.parent() != Some(&base) || !directory.is_dir() {
+fn local_artifact_dir(base: &Path, run_id: &str) -> Result<Option<PathBuf>, String> {
+    let id = uuid::Uuid::parse_str(run_id).map_err(|error| error.to_string())?;
+    let base = match base.canonicalize() {
+        Ok(base) => base,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let expected = base.join(id.to_string());
+    let directory = match expected.canonicalize() {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if directory != expected || !directory.is_dir() {
         return Err("Ce dossier de résultats n’est pas disponible.".into());
     }
+    Ok(Some(directory))
+}
+
+pub(crate) fn remove_local_artifacts(app: &tauri::AppHandle, run_id: &str) -> Result<(), String> {
+    if let Some(directory) = local_artifact_dir(&artifact_root(app)?, run_id)? {
+        std::fs::remove_dir_all(directory).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_local_artifacts(app: tauri::AppHandle, run_id: String) -> Result<(), String> {
+    let directory = local_artifact_dir(&artifact_root(&app)?, &run_id)?
+        .ok_or("Ce dossier de résultats n’est pas disponible.")?;
     open::that(directory).map_err(|error| error.to_string())
 }
 
@@ -1124,6 +1237,52 @@ mod tests {
         assert!(text.len() <= FOLDER_REPORT_BYTES);
         let report: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert!(!report["findings"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn oversized_reports_keep_distinct_valid_and_unreadable_coverage() {
+        let fixture = tempfile::tempdir().unwrap();
+        let report = fixture.path().join("report.sarif");
+        let mut writer = BufWriter::new(File::create(&report).unwrap());
+        writer
+            .write_all(br#"{"runs":[{"results":[{"message":""#)
+            .unwrap();
+        std::io::copy(
+            &mut std::io::repeat(b'a').take(REPORT_FILE_BYTES as u64),
+            &mut writer,
+        )
+        .unwrap();
+        writer.write_all(br#""}]}]}"#).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+
+        let (preview, coverage, oversized) = read_report(&report, "", "", false);
+        assert!(preview.is_none());
+        assert!(oversized);
+        assert_eq!((coverage.valid, coverage.unreadable), (1, 0));
+        let invalid = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&report)
+            .unwrap();
+        invalid
+            .set_len(invalid.metadata().unwrap().len() - 1)
+            .unwrap();
+        let (_, coverage, _) = read_report(&report, "", "", false);
+        assert_eq!((coverage.valid, coverage.unreadable), (0, 1));
+    }
+
+    #[test]
+    fn cancellation_stops_discovery_after_the_last_reported_source() {
+        let fixture = tempfile::tempdir().unwrap();
+        for i in 0..10 {
+            std::fs::write(fixture.path().join(format!("{i}.c")), "").unwrap();
+        }
+        let stopped = AtomicBool::new(false);
+        let files = source_files(fixture.path(), &stopped, |discovered| {
+            assert_eq!(discovered, 1);
+            stopped.store(true, Ordering::Release);
+        });
+        assert_eq!(files.len(), 1);
     }
 
     #[tokio::test]
@@ -1185,6 +1344,16 @@ mod tests {
             (4, 2, 1, 1)
         );
         assert_eq!((view.coverage.valid, view.coverage.absent), (3, 1));
+        {
+            let snapshot = state.folder_progress.lock().unwrap().unwrap();
+            assert!(!snapshot.discovering);
+            assert_eq!(snapshot.counts.discovered, 4);
+            assert_eq!(snapshot.counts.completed, 2);
+            assert_eq!(snapshot.counts.failed, 1);
+            assert_eq!(snapshot.counts.skipped, 1);
+        }
+        drop(_running);
+        assert!(state.folder_progress.lock().unwrap().is_none());
         assert!(artifacts.join("00000001/report.sarif").is_file());
         for file in ["stdout.log", "stderr.log"] {
             let full = artifacts.join("00000001").join(file);
@@ -1424,7 +1593,7 @@ mod tests {
         std::fs::write(root.join("node_modules/x/a.c"), "int a;").unwrap();
         std::fs::write(root.join(".git/config"), "int b;").unwrap();
 
-        let found = source_files(root, &AtomicBool::new(false));
+        let found = source_files(root, &AtomicBool::new(false), |_| {});
         let names: Vec<String> = found
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())

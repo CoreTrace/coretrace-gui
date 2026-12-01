@@ -6,6 +6,7 @@ import type {
   Document,
   FileEntry,
   Job,
+  LocalFolderProgress,
   LocalResult,
   LocalRun,
   CloudReport,
@@ -118,6 +119,8 @@ export const desktop = {
   /** Analyses every source file in the open folder, one after another. */
   analyseLocalFolder: (workspaceId: string) =>
     call<LocalResult>("analyse_local_folder", { workspaceId }),
+  localAnalysisProgress: () =>
+    call<LocalFolderProgress | null>("local_analysis_progress"),
   analyseLocal: (workspaceId: string, path: string) =>
     call<LocalResult>("analyse_local", { workspaceId, path }),
   /** Every file of the folder, relative, for finding one by name. */

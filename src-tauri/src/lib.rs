@@ -45,6 +45,7 @@ pub fn run() {
             analysis::choose_analysis_file,
             analysis::analyse_local,
             analysis::analyse_local_folder,
+            analysis::local_analysis_progress,
             analysis::open_local_artifacts,
             analysis::probe_tools,
             support::support_candidates,

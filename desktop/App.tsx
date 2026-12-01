@@ -32,6 +32,7 @@ import { useCloud } from "./useCloud";
 import { typicalSeconds, workspaceRelativePath } from "./model";
 import type {
   Job,
+  LocalFolderProgress,
   LocalResult,
   LocalRun,
   Document,
@@ -250,6 +251,8 @@ export default function App() {
   }, [analyser, restoring, installing]);
   const [local, setLocal] = useState<LocalResult | null>(null);
   const [localRunning, setLocalRunning] = useState(false);
+  const [localProgress, setLocalProgress] =
+    useState<LocalFolderProgress | null>(null);
   // What ran on this machine in the open folder, newest first. Reloaded when
   // the folder changes and when a run finishes, which are the times it moves.
   const [history, setHistory] = useState<{
@@ -294,6 +297,29 @@ export default function App() {
     );
     return () => clearInterval(tick);
   }, [busy, localRunning]);
+  const folderRunning = localRunning && !localActivity?.path;
+  useEffect(() => {
+    if (!native || !folderRunning) {
+      setLocalProgress(null);
+      return;
+    }
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const progress = await desktop.localAnalysisProgress();
+        if (active) setLocalProgress(progress);
+      } catch {
+        // The local analysis can continue without an intermediate count.
+      }
+      if (active) timer = setTimeout(() => void poll(), 1000);
+    };
+    void poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [folderRunning]);
   // A cloud run started from the editor is still the reader's run when they
   // move to another tab, so it is owned here and reports itself in notices.
   const uploadedJobs = useRef(new Map<string, Workspace>());
@@ -1207,7 +1233,19 @@ export default function App() {
             ) : localRunning ? (
               <>
                 <LoaderCircle className="spin" size={13} />
-                Analyse locale en cours · {waited} s
+                {localProgress?.discovering
+                  ? "Découverte des sources"
+                  : "Analyse locale en cours"}{" "}
+                · {waited} s
+                {localProgress && (
+                  <>
+                    {" · "}
+                    {localProgress.counts.discovered} découverts ·{" "}
+                    {localProgress.counts.completed} terminés ·{" "}
+                    {localProgress.counts.skipped} ignorés ·{" "}
+                    {localProgress.counts.failed} en échec
+                  </>
+                )}
                 <button
                   className="text-button"
                   onClick={() =>

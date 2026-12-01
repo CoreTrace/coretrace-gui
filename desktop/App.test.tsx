@@ -132,6 +132,7 @@ vi.mock("./bridge", () => ({
     analyserStatus: vi.fn(),
     installAnalyser: vi.fn(),
     analyseLocalFolder: vi.fn(),
+    localAnalysisProgress: vi.fn(),
     probeTools: vi.fn(),
   },
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -175,6 +176,7 @@ beforeEach(() => {
     stderr: "",
     cancelled: false,
   });
+  vi.mocked(desktop.localAnalysisProgress).mockResolvedValue(null);
   vi.mocked(desktop.closeWorkspace).mockResolvedValue([]);
   vi.mocked(desktop.cancelLocal).mockResolvedValue();
   closeHandler = undefined;
@@ -432,12 +434,31 @@ it("discloses the first download before consent then runs the selected folder", 
   expect(desktop.installAnalyser).toHaveBeenCalledWith("v0.85.0");
 });
 
-it("uses an existing analyser without updating it for a new run", async () => {
+it("uses the installed analyser and shows counters while the folder run is pending", async () => {
   vi.mocked(desktop.analyserStatus).mockResolvedValue({
     available: { version: "v0.85.0", bytes: 96_946_015 },
     path: "/app/analyser/bin/ctrace",
     installedVersion: "v0.84.0",
     received: null,
+  });
+  let finish = () => {};
+  vi.mocked(desktop.analyseLocalFolder).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () =>
+        resolve({
+          runId: "run",
+          exitCode: 0,
+          report: null,
+          stdout: "",
+          stderr: "",
+          cancelled: false,
+        });
+    }),
+  );
+  const progress = vi.mocked(desktop.localAnalysisProgress);
+  progress.mockResolvedValue({
+    discovering: true,
+    counts: { discovered: 14, completed: 0, skipped: 0, failed: 0 },
   });
   const user = userEvent.setup();
   render(
@@ -457,6 +478,22 @@ it("uses an existing analyser without updating it for a new run", async () => {
     expect(desktop.analyseLocalFolder).toHaveBeenCalledWith("w1"),
   );
   expect(desktop.installAnalyser).not.toHaveBeenCalled();
+  expect(
+    await screen.findByText(/Découverte des sources.*14 découverts/),
+  ).toBeDefined();
+  progress.mockResolvedValue({
+    discovering: false,
+    counts: { discovered: 14, completed: 3, skipped: 1, failed: 2 },
+  });
+  expect(
+    await screen.findByText(
+      /3 terminés.*1 ignorés.*2 en échec/,
+      {},
+      { timeout: 2500 },
+    ),
+  ).toBeDefined();
+  await act(async () => finish());
+  expect(screen.queryByText(/14 découverts/)).toBeNull();
 });
 
 it("keeps the launch dialog and stops the run when saving fails", async () => {

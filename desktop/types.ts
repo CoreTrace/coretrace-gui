@@ -45,6 +45,18 @@ export interface LocalRun {
   /** Whether a report of this run was sent to the team. */
   reported: boolean;
 }
+export interface LocalFolderCounts {
+  discovered: number;
+  completed: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface LocalFolderProgress {
+  discovering: boolean;
+  counts: LocalFolderCounts;
+}
+
 export interface LocalResult {
   /** The history entry this result became; a report refers to it. */
   runId: string;
@@ -58,12 +70,7 @@ export interface LocalResult {
   stderr: string;
   report: string | null;
   cancelled: boolean;
-  counts?: {
-    discovered: number;
-    completed: number;
-    skipped: number;
-    failed: number;
-  } | null;
+  counts?: LocalFolderCounts | null;
 }
 /** Whether a tool ctrace calls can be found on this machine. */
 export interface ToolStatus {
