@@ -572,5 +572,10 @@
   "Choisissez une valeur de la liste.": "一覧から値を1つ選んでください。",
   "Saisissez une liste de valeurs.": "値のリストを入力してください。",
   "Choisissez des valeurs dans la liste.": "一覧から値を選択してください。",
-  "Aucune valeur": "値なし"
+  "Aucune valeur": "値なし",
+  "Limite de pile": "スタック上限",
+  "Délai SMT": "SMT タイムアウト",
+  "octets": "バイト",
+  "Options locales indisponibles · ": "ローカル設定を利用できません · ",
+  "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "この解析ツールと構成では利用できるスタック設定がありません。"
 }

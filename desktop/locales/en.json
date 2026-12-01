@@ -572,5 +572,10 @@
   "Choisissez une valeur de la liste.": "Choose one of the listed values.",
   "Saisissez une liste de valeurs.": "Enter a list of values.",
   "Choisissez des valeurs dans la liste.": "Choose from the listed values.",
-  "Aucune valeur": "No values"
+  "Aucune valeur": "No values",
+  "Limite de pile": "Stack limit",
+  "Délai SMT": "SMT timeout",
+  "octets": "bytes",
+  "Options locales indisponibles · ": "Local options unavailable · ",
+  "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "This analyser and configuration expose no compatible stack settings."
 }

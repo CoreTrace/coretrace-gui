@@ -572,5 +572,10 @@
   "Choisissez une valeur de la liste.": "Elige un valor de la lista.",
   "Saisissez une liste de valeurs.": "Introduce una lista de valores.",
   "Choisissez des valeurs dans la liste.": "Elige valores de la lista.",
-  "Aucune valeur": "Sin valores"
+  "Aucune valeur": "Sin valores",
+  "Limite de pile": "Límite de pila",
+  "Délai SMT": "Tiempo de espera de SMT",
+  "octets": "bytes",
+  "Options locales indisponibles · ": "Opciones locales no disponibles · ",
+  "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "Este analizador y esta configuración no ofrecen ajustes de pila compatibles."
 }

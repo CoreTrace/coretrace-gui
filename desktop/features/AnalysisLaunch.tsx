@@ -22,33 +22,34 @@ import type { Plan, Tool, ToolStatus, Workspace } from "../types";
 import { CloudToolPicker, useToolSelection } from "./CloudToolPicker";
 
 const LOCAL_STACK = "stack-analyzer";
-const LOCAL_FIELDS = schemaFields(
-  {
-    properties: {
-      stackLimit: {
-        type: "integer",
-        minimum: 1,
-        maximum: Number.MAX_SAFE_INTEGER,
+const localStackFields = () =>
+  schemaFields(
+    {
+      properties: {
+        stackLimit: {
+          type: "integer",
+          minimum: 1,
+          maximum: Number.MAX_SAFE_INTEGER,
+        },
+        smtTimeoutMs: { type: "integer", minimum: 1, maximum: 4_294_967_295 },
       },
-      smtTimeoutMs: { type: "integer", minimum: 1, maximum: 4_294_967_295 },
     },
-  },
-  {
-    stackLimit: {
-      label: "Limite de pile",
-      unit: "octets",
-      group: "Stack Analyzer",
-      order: 0,
+    {
+      stackLimit: {
+        label: msg("Limite de pile"),
+        unit: msg("octets"),
+        group: "Stack Analyzer",
+        order: 0,
+      },
+      smtTimeoutMs: {
+        label: msg("Délai SMT"),
+        unit: "ms",
+        group: "Stack Analyzer",
+        advanced: true,
+        order: 1,
+      },
     },
-    smtTimeoutMs: {
-      label: "Délai SMT",
-      unit: "ms",
-      group: "Stack Analyzer",
-      advanced: true,
-      order: 1,
-    },
-  },
-);
+  );
 
 export type LaunchOptions = {
   cloud?: ConfigPayload;
@@ -139,7 +140,7 @@ export function AnalysisLaunch({
   const detected = capability?.path === analyserPath ? capability : undefined;
   const supported = detected?.settings;
   const localFields = supported
-    ? LOCAL_FIELDS.filter(
+    ? localStackFields().filter(
         (field) => supported[field.name as "stackLimit" | "smtTimeoutMs"],
       )
     : [];
@@ -285,7 +286,9 @@ export function AnalysisLaunch({
               </div>
             )}
           {installing && (
-            <button onClick={cancelInstall}>{msg("Annuler le téléchargement")}</button>
+            <button onClick={cancelInstall}>
+              {msg("Annuler le téléchargement")}
+            </button>
           )}
           {analyserInfo?.prerequisite && (
             <div>
@@ -312,13 +315,15 @@ export function AnalysisLaunch({
           />
           {detected?.error && (
             <p className="muted small">
-              Options locales indisponibles · {detected.error}
+              {msg("Options locales indisponibles · ")}
+              {detected.error}
             </p>
           )}
           {supported && !localTools.length && (
             <p className="muted small">
-              Aucun paramètre de pile compatible avec cet analyseur et cette
-              configuration.
+              {msg(
+                "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.",
+              )}
             </p>
           )}
           {dirty && (
