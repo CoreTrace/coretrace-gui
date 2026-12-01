@@ -865,24 +865,23 @@ export function Analyses({
     setRequestId(crypto.randomUUID());
     select(null);
   };
+  if (!visible) return null;
   return (
     <div className="page">
       {selected ? (
-        visible && (
-          <JobDetail
-            key={`${reportScope}/${selected.id}`}
-            initial={selected}
-            cache={cache}
-            view={viewFor(`${reportScope}/${selected.id}`)}
-            restoreFocus={restoreFocus}
-            uploadedSource={uploadedSource}
-            cloud={cloud}
-            close={() => select(null)}
-            notify={notify}
-            open={openFinding}
-            rerun={prepareRerun}
-          />
-        )
+        <JobDetail
+          key={`${reportScope}/${selected.id}`}
+          initial={selected}
+          cache={cache}
+          view={viewFor(`${reportScope}/${selected.id}`)}
+          restoreFocus={restoreFocus}
+          uploadedSource={uploadedSource}
+          cloud={cloud}
+          close={() => select(null)}
+          notify={notify}
+          open={openFinding}
+          rerun={prepareRerun}
+        />
       ) : (
         <>
           <div className="page-heading">
@@ -1048,7 +1047,7 @@ export function Analyses({
               )}
             </section>
           )}
-          {local && visible && (
+          {local && (
             <section className="panel">
               <div className="section-heading">
                 <h2>

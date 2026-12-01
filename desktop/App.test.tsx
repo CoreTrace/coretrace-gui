@@ -258,6 +258,8 @@ it("restores active root and tab after loading Home without mounting the editor"
   );
   await waitFor(() => expect(desktop.localHistory).toHaveBeenCalledWith("w2"));
   expect(container.textContent).not.toContain("Modifier le fichier");
+  expect(container.querySelector("[hidden] .job-rows")).toBeNull();
+  expect(container.querySelector("[hidden] .page-heading")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Espace de code" }));
   expect(
     (
