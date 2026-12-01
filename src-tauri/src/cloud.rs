@@ -68,7 +68,7 @@ impl Cloud {
             &std::env::var("CORETRACE_BASE_URL").unwrap_or_else(|_| DEFAULT_API_URL.into()),
         )?;
         let client = Client::builder()
-            .user_agent("coretrace-desktop/6.0.0-beta.1")
+            .user_agent(concat!("coretrace-desktop/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             .build()
