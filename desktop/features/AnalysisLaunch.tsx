@@ -54,7 +54,11 @@ export function AnalysisLaunch({
   chooseFolder: () => void;
   signIn?: () => void;
 }) {
-  const localAvailable = !!(analyserInfo?.path || analyserInfo?.available);
+  const localAvailable = !!(
+    analyserInfo?.path ||
+    analyserInfo?.available ||
+    installing
+  );
   const localDisabled = preparing || !!analyserInfo?.prerequisite;
   const selection = useToolSelection(launch.workspace, cloudTools, cloudScope);
   // Left as it was, the platform decides, as it always has, even when nothing
@@ -89,6 +93,8 @@ export function AnalysisLaunch({
             <p className="muted">
               Analyseur {analyserInfo.installedVersion ?? "choisi manuellement"}
             </p>
+          ) : installing ? (
+            <p role="status">Préparation de l’analyseur CoreTrace…</p>
           ) : analyserInfo?.available ? (
             <p>
               Pour analyser sur cette machine, CoreTrace doit télécharger son
@@ -131,6 +137,9 @@ export function AnalysisLaunch({
               </button>
             </div>
           )}
+          {analyserInfo?.managedError && (
+            <p role="alert">{analyserInfo.managedError}</p>
+          )}
           <ToolCoverage analyser={analyserInfo?.path ?? ""} />
           {dirty && (
             <p>
@@ -149,7 +158,9 @@ export function AnalysisLaunch({
                   ? dirty
                     ? "Enregistrer et analyser le dossier"
                     : "Analyser le dossier"
-                  : "Télécharger et analyser le dossier"}
+                  : installing
+                    ? "Analyser après la préparation"
+                    : "Télécharger et analyser le dossier"}
               </button>
               {launch.file && (
                 <button
@@ -166,7 +177,7 @@ export function AnalysisLaunch({
               )}
             </div>
           )}
-          {!analyserInfo?.path && (
+          {!analyserInfo?.path && !installing && (
             <button
               disabled={preparing}
               onClick={() => void chooseLocalAnalyser()}

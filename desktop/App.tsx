@@ -222,6 +222,8 @@ export default function App() {
   const [analyserError, setAnalyserError] = useState("");
   const [launch, setLaunch] = useState<LaunchTarget | null>(null);
   const [installing, setInstalling] = useState(false);
+  const [managedPreparing, setManagedPreparing] = useState(false);
+  const managedWork = useRef<Promise<string | null> | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [launchError, setLaunchError] = useState("");
   const [localActivity, setLocalActivity] = useState<{
@@ -244,13 +246,33 @@ export default function App() {
       setAnalyserError(errorMessage(e));
     }
   };
+  const startManagedPreparation = () => {
+    if (managedWork.current) return managedWork.current;
+    setManagedPreparing(true);
+    const pending = Promise.resolve()
+      .then(() => desktop.prepareAnalyser())
+      .then((path) => {
+        if (path) setAnalyser(path);
+        return path;
+      })
+      .finally(() => {
+        managedWork.current = null;
+        setManagedPreparing(false);
+        void refreshAnalyser();
+      });
+    managedWork.current = pending;
+    return pending;
+  };
+  useEffect(() => {
+    if (native && !restoring) void startManagedPreparation().catch(() => {});
+  }, [restoring]);
   useEffect(() => {
     if (!native || restoring) return;
     void refreshAnalyser();
-    if (!installing) return;
+    if (!installing && !managedPreparing) return;
     const timer = setInterval(() => void refreshAnalyser(), 300);
     return () => clearInterval(timer);
-  }, [analyser, restoring, installing]);
+  }, [analyser, restoring, installing, managedPreparing]);
   const [local, setLocal] = useState<LocalResult | null>(null);
   const [localRunning, setLocalRunning] = useState(false);
   const [localProgress, setLocalProgress] =
@@ -368,7 +390,8 @@ export default function App() {
         for (const handle of editorHandles.current.values())
           await handle.saveDrafts();
       }
-      if (installing) await desktop.cancelAnalyserInstall();
+      if (installing || managedWork.current)
+        await desktop.cancelAnalyserInstall();
       if (localRunning) await desktop.cancelLocal();
       await finish();
     } catch (e) {
@@ -554,9 +577,16 @@ export default function App() {
     setLaunchError("");
     try {
       if (mode === "local" && !analyserInfo?.path) {
-        if (!analyserInfo?.available) return;
-        const installed = await managedInstall(analyserInfo.available.version);
-        if (!installed) return;
+        const path = managedWork.current
+          ? await managedWork.current
+          : analyserInfo?.available
+            ? await managedInstall(analyserInfo.available.version)
+            : null;
+        if (!path) {
+          const status = await desktop.analyserStatus();
+          if (!status.path)
+            throw new Error(status.managedError || "CoreTrace indisponible.");
+        }
       }
       await editorHandles.current.get(target.id)?.saveDrafts(path);
       setSelectedJob(null);
@@ -1150,8 +1180,11 @@ export default function App() {
               analyser={analyser}
               setAnalyser={changeAnalyser}
               analyserInfo={analyserInfo}
-              installing={installing || localRunning || preparing}
+              installing={
+                installing || managedPreparing || localRunning || preparing
+              }
               installAnalyser={managedInstall}
+              prepareAnalyser={startManagedPreparation}
               login={() => setLogin(true)}
               notify={setMessage}
             />
@@ -1432,7 +1465,7 @@ export default function App() {
           signIn={cloud.me ? undefined : () => setLogin(true)}
           analyserInfo={analyserInfo}
           analyserError={analyserError}
-          installing={installing}
+          installing={installing || managedPreparing}
           preparing={preparing}
           dirty={dirty}
           fileDirty={

@@ -22,6 +22,7 @@ use tokio::{
 #[derive(Default)]
 pub struct AnalysisState {
     pub(crate) executable: Mutex<Option<PathBuf>>,
+    pub(crate) custom_analyser: AtomicBool,
     options: Mutex<AnalysisOptions>,
     cancel: Mutex<Option<oneshot::Sender<()>>>,
     pub(crate) running: AtomicBool,
@@ -257,9 +258,9 @@ pub async fn choose_analysis_file(
     }
     Ok(options.clone())
 }
-struct Running<'a>(&'a AnalysisState);
+pub(crate) struct Running<'a>(&'a AnalysisState);
 impl AnalysisState {
-    fn begin(&self) -> Result<Running<'_>, String> {
+    pub(crate) fn begin(&self) -> Result<Running<'_>, String> {
         let _cancel = self.cancel.lock().map_err(|error| error.to_string())?;
         self.running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -446,8 +447,10 @@ pub async fn choose_analyser(
         .map_err(|e| e.to_string())?
         .canonicalize()
         .map_err(|e| e.to_string())?;
+    let _selection = state.begin()?;
     let display = adopt_analyser(&state, path.clone())?;
-    crate::settings::remember_analyser(&app, path);
+    state.custom_analyser.store(true, Ordering::Release);
+    crate::settings::remember_analyser(&app, path, false);
     Ok(Some(display))
 }
 
@@ -621,13 +624,13 @@ pub async fn analyse_local(
     if !input.is_file() || input.to_string_lossy().contains(',') {
         return Err("Choose one source file without a comma in its path".into());
     }
+    let _running = state.begin()?;
     let executable = state
         .executable
         .lock()
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or("Choose the installed ctrace executable in Settings first")?;
-    let _running = state.begin()?;
     let receiver = state.child_cancellation()?.ok_or("Analysis was stopped")?;
     let options = state.options.lock().map_err(|e| e.to_string())?.clone();
     let started_at = crate::settings::now_unix();
@@ -958,13 +961,13 @@ pub async fn analyse_local_folder(
     workspace_id: String,
 ) -> Result<ResultView, String> {
     let root = root(&workspace, &workspace_id)?;
+    let _running = state.begin()?;
     let executable = state
         .executable
         .lock()
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or("Choose the installed ctrace executable in Settings first")?;
-    let _running = state.begin()?;
     let options = state
         .options
         .lock()

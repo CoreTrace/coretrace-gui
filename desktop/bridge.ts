@@ -26,6 +26,7 @@ export interface AnalyserStatus {
   path: string | null;
   received: number | null;
   prerequisite?: string | null;
+  managedError?: string | null;
 }
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!native)
@@ -88,6 +89,7 @@ export const desktop = {
   saveCopy: (workspaceId: string, path: string, content: string) =>
     call<Document>("save_file_copy", { workspaceId, path, content }),
   analyserStatus: () => call<AnalyserStatus>("analyser_status"),
+  prepareAnalyser: () => call<string | null>("prepare_analyser"),
   installAnalyser: (version: string) =>
     call<string>("install_analyser", { version }),
   cancelAnalyserInstall: () => call<void>("cancel_analyser_install"),

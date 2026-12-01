@@ -136,6 +136,7 @@ vi.mock("./bridge", () => ({
     installAnalyser: vi.fn(),
     analyseLocalFolder: vi.fn(),
     localAnalysisProgress: vi.fn(),
+    prepareAnalyser: vi.fn(),
     probeTools: vi.fn(),
   },
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -183,6 +184,7 @@ beforeEach(() => {
     cancelled: false,
   });
   vi.mocked(desktop.localAnalysisProgress).mockResolvedValue(null);
+  vi.mocked(desktop.prepareAnalyser).mockResolvedValue(null);
   vi.mocked(desktop.closeWorkspace).mockResolvedValue([]);
   vi.mocked(desktop.cancelLocal).mockResolvedValue();
   closeHandler = undefined;
@@ -407,7 +409,7 @@ it("blocks a folder switch while an operation is already running, without asking
   expect(desktop.chooseWorkspace).toHaveBeenCalledTimes(2);
 });
 
-it("discloses the first download before consent then runs the selected folder", async () => {
+it("offers a manual retry after automatic preparation leaves the analyser unavailable", async () => {
   const user = userEvent.setup();
   render(
     <ConfirmProvider>
@@ -440,6 +442,39 @@ it("discloses the first download before consent then runs the selected folder", 
     expect(desktop.analyseLocalFolder).toHaveBeenCalledWith("w1"),
   );
   expect(desktop.installAnalyser).toHaveBeenCalledWith("v0.85.0");
+});
+
+it("starts managed preparation after restoring and shares it with the first local launch", async () => {
+  let finish = () => {};
+  vi.mocked(desktop.prepareAnalyser).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve("C:/managed/ctrace.exe");
+    }),
+  );
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await waitFor(() => expect(desktop.prepareAnalyser).toHaveBeenCalledOnce());
+  await openWorkspaceA(user);
+  await user.click(screen.getByRole("button", { name: /Nouvelle analyse/ }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Analyser alpha ?",
+  });
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: "Analyser après la préparation",
+    }),
+  );
+  expect(desktop.analyseLocalFolder).not.toHaveBeenCalled();
+  expect(desktop.installAnalyser).not.toHaveBeenCalled();
+  await act(async () => finish());
+  await waitFor(() =>
+    expect(desktop.analyseLocalFolder).toHaveBeenCalledWith("w1"),
+  );
+  expect(desktop.prepareAnalyser).toHaveBeenCalledOnce();
 });
 
 it("shows folder progress and defers update installation until local work finishes", async () => {

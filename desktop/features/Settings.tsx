@@ -27,6 +27,7 @@ export function Settings({
   analyserInfo,
   installing,
   installAnalyser,
+  prepareAnalyser,
   login,
   notify,
 }: {
@@ -36,6 +37,7 @@ export function Settings({
   analyserInfo?: AnalyserStatus | null;
   installing?: boolean;
   installAnalyser?: (version: string) => Promise<string>;
+  prepareAnalyser?: () => Promise<string | null>;
   login: () => void;
   notify: (message: string) => void;
 }) {
@@ -316,6 +318,17 @@ export function Settings({
           )}
         {analyserInfo?.prerequisite && (
           <p role="alert">{analyserInfo.prerequisite}</p>
+        )}
+        {analyserInfo?.managedError && (
+          <div className="setting-row">
+            <p role="alert">{analyserInfo.managedError}</p>
+            <button
+              disabled={installing}
+              onClick={() => void prepareAnalyser?.().catch(() => {})}
+            >
+              Réessayer la préparation
+            </button>
+          </div>
         )}
         {installError && (
           <p className="error" role="alert">

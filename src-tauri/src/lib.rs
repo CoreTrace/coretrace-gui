@@ -38,6 +38,7 @@ pub fn run() {
             github::cancel_clone,
             github::clone_location,
             analyser::analyser_status,
+            analyser::prepare_analyser,
             analyser::install_analyser,
             analyser::cancel_analyser_install,
             analysis::choose_analyser,

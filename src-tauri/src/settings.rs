@@ -87,6 +87,7 @@ pub enum ReportUnavailable {
 pub struct Settings {
     /// The ctrace executable a local analysis runs.
     pub analyser: Option<PathBuf>,
+    pub analyser_managed: Option<bool>,
     /// The folders that were open, in the order they were opened.
     pub workspaces: Vec<PathBuf>,
     /// Recent local runs, by folder, newest first.
@@ -462,9 +463,10 @@ fn update(
 }
 
 /// Records the executable, keeping the folders already remembered.
-pub fn remember_analyser(app: &tauri::AppHandle, analyser: PathBuf) {
+pub fn remember_analyser(app: &tauri::AppHandle, analyser: PathBuf, managed: bool) {
     update(app, |_, settings| {
         settings.analyser = Some(analyser);
+        settings.analyser_managed = Some(managed);
         Ok(Vec::new())
     });
 }
@@ -508,6 +510,14 @@ pub fn restore_session(
     // Retry deletions interrupted after the history index commit. Directories
     // without journal entries may still belong to an active analysis.
     purge_retired_artifacts(&app, &remembered.retired_artifacts);
+    analysis.custom_analyser.store(
+        remembered.analyser_managed == Some(false)
+            && remembered
+                .analyser
+                .as_deref()
+                .is_some_and(|path| path.is_file()),
+        std::sync::atomic::Ordering::Release,
+    );
     let mut open = Vec::new();
     for path in remembered.workspaces {
         if let Ok(restored) = activate(&workspace, path) {
