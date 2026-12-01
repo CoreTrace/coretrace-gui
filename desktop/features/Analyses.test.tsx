@@ -544,3 +544,20 @@ it("reuses a report within an account and organisation and refreshes it across e
     "org-2",
   ]);
 });
+it("distinguishes an omitted preview from missing raw analysis coverage", async () => {
+  form({
+    runId: "large-run",
+    report: null,
+    artifactsAvailable: true,
+    cancelled: false,
+    exitCode: 0,
+    stdout: "",
+    stderr: "",
+    coverage: { valid: 20, absent: 0, unavailable: 0, unreadable: 0 },
+  });
+  expect(screen.getByText("Rapport dans les fichiers conservés")).toBeDefined();
+  expect(
+    screen.getByRole("button", { name: "Ouvrir les fichiers conservés" }),
+  ).toBeDefined();
+  expect(screen.queryByText(/ctrace n’a produit aucun rapport/)).toBeNull();
+});

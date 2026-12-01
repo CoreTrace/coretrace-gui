@@ -617,7 +617,16 @@ export default function App() {
     if (!run.reportAvailable) return;
     try {
       const report = await desktop.localHistoryReport(target.id, run.id);
-      if (current()) setLocal({ ...result, report });
+      if (current())
+        setLocal(
+          report === null
+            ? {
+                ...result,
+                historyReportError:
+                  "L’aperçu n’est plus conservé dans l’historique.",
+              }
+            : { ...result, report },
+        );
     } catch (e) {
       if (current())
         setLocal({ ...result, historyReportError: errorMessage(e) });

@@ -800,6 +800,13 @@ export function Analyses({
     };
   }, [visible, localId, localText]);
   const localReport = parsedLocal?.runId === localId ? parsedLocal : null;
+  const reportInArtifacts =
+    !!local?.artifactsAvailable && (local.coverage?.valid ?? 0) > 0;
+  const loadingHistoryReport =
+    !!local?.historical?.reportAvailable &&
+    !local.report &&
+    !local.historyReportError;
+
   useEffect(() => {
     if (initialRepository) {
       setRepositoryId(initialRepository.id);
@@ -1047,13 +1054,17 @@ export function Analyses({
                 >
                   {local.cancelled
                     ? "Annulée"
-                    : localReport?.error || !local.report
-                      ? "Rapport indisponible"
-                      : local.warnings?.length
-                        ? "Terminée avec avertissements"
-                        : local.exitCode === 0
-                          ? "Terminée"
-                          : "Échouée"}
+                    : loadingHistoryReport
+                      ? "Chargement de l’aperçu"
+                      : !local.report && reportInArtifacts
+                        ? "Rapport dans les fichiers conservés"
+                        : localReport?.error || !local.report
+                          ? "Rapport indisponible"
+                          : local.warnings?.length
+                            ? "Terminée avec avertissements"
+                            : local.exitCode === 0
+                              ? "Terminée"
+                              : "Échouée"}
                 </span>
                 {!local.historical &&
                   (local.warnings?.length || local.exitCode !== 0) &&
@@ -1087,8 +1098,10 @@ export function Analyses({
                   {local.runId}
                   {" · "}
                   {local.historical.reportAvailable
-                    ? "Rapport conservé."
-                    : "Aucun rapport conservé."}{" "}
+                    ? "Aperçu conservé."
+                    : reportInArtifacts
+                      ? "Rapport dans les fichiers conservés."
+                      : "Aucun aperçu conservé."}{" "}
                   La sortie brute n’est pas affichée dans l’historique.
                 </p>
               )}
@@ -1150,20 +1163,29 @@ export function Analyses({
                   }
                 />
               ) : (
-                <p className="notice" role="status">
-                  {local.historical
-                    ? local.historyReportError ||
-                      (local.historical.reportAvailable
-                        ? "Chargement du rapport conservé."
-                        : "Le rapport de cette analyse n’a pas été conservé.")
-                    : "ctrace n’a produit aucun rapport"}
-                  {local.exitCode !== 0 && local.exitCode !== undefined
-                    ? ` (code de sortie ${local.exitCode})`
-                    : ""}
-                  .{" "}
-                  {firstProblem(local) ??
-                    "Vérifiez le programme ctrace et la base de compilation dans les paramètres."}
-                </p>
+                !localReport?.error && (
+                  <p className="notice" role="status">
+                    {local.historyReportError ? (
+                      local.historyReportError
+                    ) : loadingHistoryReport ? (
+                      "Chargement du rapport conservé."
+                    ) : reportInArtifacts ? (
+                      "L’aperçu n’est pas disponible. Ouvrez les fichiers conservés pour consulter les résultats."
+                    ) : local.historical ? (
+                      "Le rapport de cette analyse n’a pas été conservé."
+                    ) : (
+                      <>
+                        ctrace n’a produit aucun rapport
+                        {local.exitCode !== 0 && local.exitCode !== undefined
+                          ? ` (code de sortie ${local.exitCode})`
+                          : ""}
+                        .{" "}
+                        {firstProblem(local) ??
+                          "Vérifiez le programme ctrace et la base de compilation dans les paramètres."}
+                      </>
+                    )}
+                  </p>
+                )
               )}
               {localReport?.error && (
                 <p className="error" role="alert">
