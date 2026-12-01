@@ -82,10 +82,13 @@ pub fn list_all_files(
     state: tauri::State<'_, WorkspaceState>,
     workspace_id: String,
 ) -> Result<Vec<String>, String> {
+    collect_files(&root(&state, &workspace_id)?)
+}
+
+fn collect_files(root: &Path) -> Result<Vec<String>, String> {
     const CAP: usize = 20_000;
-    let root = root(&state, &workspace_id)?;
     let mut found = Vec::new();
-    let mut folders = vec![root.clone()];
+    let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {
             continue;
@@ -94,19 +97,19 @@ pub fn list_all_files(
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if kind.is_symlink() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if kind.is_symlink() || is_restricted_entry_name(&name) {
                 continue;
             }
             let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
             if kind.is_dir() {
                 if !crate::pack::excluded(&name) && !name.starts_with('.') {
                     folders.push(path);
                 }
                 continue;
             }
-            if let Ok(relative) = path.strip_prefix(&root) {
+            if let Ok(relative) = path.strip_prefix(root) {
                 found.push(relative.to_string_lossy().replace('\\', "/"));
                 if found.len() >= CAP {
                     found.sort();
@@ -141,6 +144,10 @@ pub fn close_workspace(
     remember(&app, &state);
     Ok(remaining)
 }
+fn is_restricted_entry_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".git") || name.contains(':')
+}
+
 pub fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let path = Path::new(relative);
     if path
@@ -150,10 +157,10 @@ pub fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
     {
         return Err("Only workspace-relative paths are allowed".into());
     }
-    if path.components().any(|c| {
-        c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git")
-            || c.as_os_str().to_string_lossy().contains(':')
-    }) {
+    if path
+        .components()
+        .any(|c| is_restricted_entry_name(&c.as_os_str().to_string_lossy()))
+    {
         return Err("Git metadata and alternate streams cannot be edited".into());
     }
     let resolved = root.join(path).canonicalize().map_err(|e| e.to_string())?;
@@ -210,18 +217,19 @@ pub fn list_files(
     workspace_id: String,
     path: String,
 ) -> Result<Vec<Entry>, String> {
-    let root = root(&state, &workspace_id)?;
-    let dir = resolve(&root, &path)?;
+    folder_entries(&root(&state, &workspace_id)?, &path)
+}
+
+fn folder_entries(root: &Path, path: &str) -> Result<Vec<Entry>, String> {
+    let dir = resolve(root, path)?;
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let kind = entry.file_type().map_err(|e| e.to_string())?;
         if kind.is_symlink()
-            || matches!(
-                name.as_str(),
-                ".git" | "node_modules" | "target" | ".next" | ".venv"
-            )
+            || is_restricted_entry_name(&name)
+            || matches!(name.as_str(), "node_modules" | "target" | ".next" | ".venv")
         {
             continue;
         }
@@ -231,7 +239,7 @@ pub fn list_files(
         entries.push(Entry {
             path: entry
                 .path()
-                .strip_prefix(&root)
+                .strip_prefix(root)
                 .map_err(|e| e.to_string())?
                 .to_string_lossy()
                 .replace('\\', "/"),
@@ -326,6 +334,43 @@ mod tests {
         save(&alias, "edited", &revision).unwrap();
         assert_eq!(fs::read_to_string(original).unwrap(), "original");
     }
+    #[test]
+    fn file_pickers_skip_restricted_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("src/.git")).unwrap();
+        for path in [
+            ".GiT",
+            ".gitignore",
+            ".gitattributes",
+            "src/main.c",
+            "src/.git/config",
+        ] {
+            fs::write(root.join(path), "text").unwrap();
+        }
+        #[cfg(unix)]
+        fs::write(root.join("notes:private.txt"), "text").unwrap();
+
+        let root_names: Vec<_> = folder_entries(&root, "")
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(root_names, ["src", ".gitattributes", ".gitignore"]);
+
+        let src_names: Vec<_> = folder_entries(&root, "src")
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(src_names, ["main.c"]);
+
+        assert_eq!(
+            collect_files(&root).unwrap(),
+            [".gitattributes", ".gitignore", "src/main.c"]
+        );
+    }
+
     #[test]
     fn rejects_escape_and_metadata() {
         let dir = tempfile::tempdir().unwrap();
