@@ -377,3 +377,24 @@ it("validates an overridden option and sends all selected tools with typed setti
     cloud: { config_version: 2, tools: { ctrace: { depth: 5, smt: false } } },
   });
 });
+
+it("locks an entitlement-gated option when rights could not be established", async () => {
+  vi.mocked(desktop.allFiles).mockResolvedValue({
+    paths: ["main.c"],
+    partial: false,
+  });
+  const guarded = {
+    ...COMMUNITY[0],
+    config_schema: { properties: { deep: { type: "boolean" } } },
+    config_ui: { deep: { requires_entitlement: "runtime" } },
+  };
+  const submit = launch([guarded], []);
+  await userEvent.click(await screen.findByText("ctrace · 1.0.0"));
+  expect(
+    screen.getByText("Deep · Droits de l’organisation non vérifiés"),
+  ).toBeDefined();
+  expect(screen.queryByRole("combobox", { name: "Deep" })).toBeNull();
+  expect(screen.queryByText(/runtime/)).toBeNull();
+  await userEvent.click(send());
+  expect(submit).toHaveBeenLastCalledWith("cloud", undefined, []);
+});

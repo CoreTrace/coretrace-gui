@@ -104,20 +104,26 @@ export function ToolOptionsEditor({
                 <legend>{group}</legend>
                 {shown
                   .filter((field) => field.group === group)
-                  .map((field) => (
-                    <OptionControl
-                      key={field.name}
-                      field={field}
-                      value={options[field.name]}
-                      error={errors[field.name]}
-                      change={(value) => {
-                        const next: ToolOptions = { ...options };
-                        if (value === undefined) delete next[field.name];
-                        else next[field.name] = value;
-                        change({ ...state, [id]: next });
-                      }}
-                    />
-                  ))}
+                  .map((field) =>
+                    field.locked ? (
+                      <p className="muted small" key={field.name}>
+                        {field.label} · {field.locked}
+                      </p>
+                    ) : (
+                      <OptionControl
+                        key={field.name}
+                        field={field}
+                        value={options[field.name]}
+                        error={errors[field.name]}
+                        change={(value) => {
+                          const next: ToolOptions = { ...options };
+                          if (value === undefined) delete next[field.name];
+                          else next[field.name] = value;
+                          change({ ...state, [id]: next });
+                        }}
+                      />
+                    ),
+                  )}
               </fieldset>
             ))}
           </details>

@@ -100,13 +100,14 @@ export function AnalysisLaunch({
           )
         )
           return field;
-        if (!cloudEntitlements) return field;
         const plan = planFor(field.requiresEntitlement, cloudPlans);
         return {
           ...field,
           locked: plan
             ? `Inclus dans l’offre ${plan}`
-            : "Indisponible dans votre offre",
+            : cloudEntitlements
+              ? "Indisponible dans votre offre"
+              : "Droits de l’organisation non vérifiés",
         };
       }),
     }))
