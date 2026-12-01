@@ -1,6 +1,7 @@
 use crate::workspace::{resolve, root, WorkspaceState};
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -48,36 +49,25 @@ fn tool_path(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-fn database_contains(database: &Path, input: &Path) -> bool {
-    let Ok(metadata) = database.metadata() else {
-        return false;
-    };
+fn database_entries(database: &Path) -> Option<Vec<serde_json::Value>> {
+    let metadata = database.metadata().ok()?;
     if metadata.len() > 10 * 1024 * 1024 {
-        return false;
+        return None;
     }
-    let Ok(bytes) = std::fs::read(database) else {
-        return false;
-    };
-    let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
-        return false;
-    };
-    rows.iter().any(|row| {
-        let Some(file) = row["file"].as_str() else {
-            return false;
-        };
-        let path = PathBuf::from(file);
-        let candidate = if path.is_absolute() {
-            path
-        } else if let Some(directory) = row["directory"].as_str() {
-            PathBuf::from(directory).join(path)
-        } else {
-            return false;
-        };
-        candidate.canonicalize().is_ok_and(|path| path == input)
-    })
+    serde_json::from_slice(&std::fs::read(database).ok()?).ok()
 }
 
-fn discover_database(root: &Path, input: &Path) -> Option<PathBuf> {
+fn database_input(row: &serde_json::Value) -> Option<PathBuf> {
+    let path = PathBuf::from(row["file"].as_str()?);
+    let candidate = if path.is_absolute() {
+        path
+    } else {
+        PathBuf::from(row["directory"].as_str()?).join(path)
+    };
+    candidate.canonicalize().ok()
+}
+
+fn database_paths(root: &Path, stopped: &AtomicBool) -> Vec<PathBuf> {
     let mut folders = vec![(root.to_owned(), 0_u8)];
     let mut databases = Vec::new();
     while let Some((folder, depth)) = folders.pop() {
@@ -85,6 +75,9 @@ fn discover_database(root: &Path, input: &Path) -> Option<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
+            if stopped.load(Ordering::Acquire) {
+                return databases;
+            }
             let path = entry.path();
             if path.is_file() && entry.file_name() == "compile_commands.json" {
                 databases.push(path);
@@ -99,8 +92,39 @@ fn discover_database(root: &Path, input: &Path) -> Option<PathBuf> {
     }
     databases.sort();
     databases
+}
+
+fn discover_database(root: &Path, input: &Path) -> Option<PathBuf> {
+    database_paths(root, &AtomicBool::new(false))
         .into_iter()
-        .find(|path| database_contains(path, input))
+        .find(|path| {
+            database_entries(path).is_some_and(|rows| {
+                rows.iter()
+                    .filter_map(database_input)
+                    .any(|path| path == input)
+            })
+        })
+}
+
+fn index_databases(root: &Path, stopped: &AtomicBool) -> HashMap<PathBuf, PathBuf> {
+    let mut index = HashMap::new();
+    for database in database_paths(root, stopped) {
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        let Some(rows) = database_entries(&database) else {
+            continue;
+        };
+        for row in &rows {
+            if stopped.load(Ordering::Acquire) {
+                return index;
+            }
+            if let Some(input) = database_input(row) {
+                index.entry(input).or_insert_with(|| database.clone());
+            }
+        }
+    }
+    index
 }
 
 fn generated_database(root: &Path, input: &Path, destination: &Path) -> Result<PathBuf, String> {
@@ -477,16 +501,40 @@ async fn run_analysis(
     root: &Path,
     input: &Path,
     options: &AnalysisOptions,
+    receiver: oneshot::Receiver<()>,
+) -> Result<ResultView, String> {
+    let database = options
+        .compile_commands
+        .clone()
+        .or_else(|| discover_database(root, input));
+    run_analysis_with_database(
+        executable,
+        root,
+        input,
+        options,
+        database.as_deref(),
+        receiver,
+    )
+    .await
+}
+
+async fn run_analysis_with_database(
+    executable: &Path,
+    root: &Path,
+    input: &Path,
+    options: &AnalysisOptions,
+    database: Option<&Path>,
     mut receiver: oneshot::Receiver<()>,
 ) -> Result<ResultView, String> {
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let report_path = temp.path().join("report.sarif");
-    let database = if let Some(database) = &options.compile_commands {
-        database.to_owned()
-    } else if let Some(database) = discover_database(root, input) {
-        database
-    } else {
-        generated_database(root, input, temp.path())?
+    let generated;
+    let database = match database {
+        Some(database) => database,
+        None => {
+            generated = generated_database(root, input, temp.path())?;
+            &generated
+        }
     };
     let mut command = Command::new(executable);
     if let Some(config) = &options.config {
@@ -494,7 +542,7 @@ async fn run_analysis(
     } else {
         command.arg("--static");
     }
-    command.arg("--compile-commands").arg(tool_path(&database));
+    command.arg("--compile-commands").arg(tool_path(database));
     command
         .arg("--input")
         .arg(tool_path(input))
@@ -668,6 +716,11 @@ pub async fn analyse_local_folder(
     state.stopped.store(false, Ordering::Release);
     let options = state.options.lock().map_err(|e| e.to_string())?.clone();
     let started_at = crate::settings::now_unix();
+    let index = if options.compile_commands.is_none() {
+        index_databases(&root, &state.stopped)
+    } else {
+        HashMap::new()
+    };
 
     let mut reports = Vec::new();
     let mut output = String::new();
@@ -685,7 +738,13 @@ pub async fn analyse_local_folder(
             let mut active = state.cancel.lock().map_err(|e| e.to_string())?;
             *active = Some(sender);
         }
-        let run = run_analysis(&executable, &root, file, &options, receiver).await;
+        let database = options
+            .compile_commands
+            .as_deref()
+            .or_else(|| index.get(file).map(PathBuf::as_path));
+        let run =
+            run_analysis_with_database(&executable, &root, file, &options, database, receiver)
+                .await;
         let name = file
             .strip_prefix(&root)
             .unwrap_or(file)
@@ -801,6 +860,42 @@ mod tests {
         .unwrap();
         std::fs::write(&right, serde_json::json!([{"directory": input.parent().unwrap(), "file": input, "arguments": ["clang++"]}]).to_string()).unwrap();
         assert_eq!(discover_database(dir.path(), &input).unwrap(), right);
+    }
+
+    #[test]
+    fn indexes_relative_entries_with_existing_precedence_and_no_repeat_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("a/compile_commands.json");
+        let second = dir.path().join("b/compile_commands.json");
+        let matched = dir.path().join("matched.cpp");
+        let fallback = dir.path().join("fallback.cpp");
+        for source in [&matched, &fallback] {
+            std::fs::write(source, "int f() { return 0; }").unwrap();
+        }
+        for database in [&first, &second] {
+            std::fs::create_dir(database.parent().unwrap()).unwrap();
+            std::fs::write(
+                database,
+                serde_json::json!([
+                    {"file": "missing-directory.cpp"},
+                    {"directory": dir.path(), "file": "matched.cpp"},
+                ])
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let matched = matched.canonicalize().unwrap();
+        let fallback = fallback.canonicalize().unwrap();
+        let index = index_databases(dir.path(), &AtomicBool::new(false));
+        assert_eq!(
+            index.get(&matched),
+            discover_database(dir.path(), &matched).as_ref()
+        );
+        std::fs::remove_file(&first).unwrap();
+        std::fs::remove_file(&second).unwrap();
+        assert_eq!(index.get(&matched), Some(&first));
+        assert!(!index.contains_key(&fallback));
+        assert!(index_databases(dir.path(), &AtomicBool::new(true)).is_empty());
     }
     #[test]
     fn generates_a_minimal_database_with_the_workspace_include_directory() {
