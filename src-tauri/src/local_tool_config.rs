@@ -57,7 +57,7 @@ pub(crate) fn selected_tools(config: Option<&Value>) -> Result<LocalToolSelectio
     let mut names = Vec::new();
     match explicit {
         None | Some(Value::Null) => {}
-        Some(Value::String(name)) => names.push(name),
+        Some(Value::String(name)) => names.push(name.as_str()),
         Some(Value::Array(items)) => {
             for item in items {
                 let item = item.as_str().ok_or_else(invalid)?;
@@ -81,7 +81,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn uses_cttrace_section_precedence_and_legacy_aliases() {
+    fn uses_ctrace_section_precedence_and_legacy_aliases() {
         let selection = selected_tools(None).unwrap();
         assert!(selection.static_analysis);
         assert!(!selection.dynamic_analysis);
