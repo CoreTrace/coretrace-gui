@@ -216,6 +216,105 @@ fn read(path: &Path) -> Result<Document, String> {
     let revision = format!("{:x}", Sha256::digest(content.as_bytes()));
     Ok(Document { content, revision })
 }
+async fn git_read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut command = tokio::process::Command::new("git");
+    command.current_dir(root).args(args).kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), command.output())
+        .await
+        .map_err(|_| "La vérification du dépôt Git a expiré.")?
+        .map_err(|_| "Impossible de vérifier le dépôt Git local.")?;
+    output
+        .status
+        .success()
+        .then_some(output.stdout)
+        .ok_or_else(|| "Ce dossier ne contient pas la révision analysée.".into())
+}
+
+fn git_origin(value: &str) -> Option<(String, String)> {
+    if let Ok(url) = url::Url::parse(value) {
+        let host = url.host_str()?.to_owned();
+        return Some((
+            host,
+            url.path()
+                .trim_matches('/')
+                .trim_end_matches(".git")
+                .to_owned(),
+        ));
+    }
+    let (_, address) = value.split_once('@')?;
+    let (host, path) = address.split_once(':')?;
+    Some((
+        host.to_owned(),
+        path.trim_matches('/').trim_end_matches(".git").to_owned(),
+    ))
+}
+
+#[tauri::command]
+pub async fn verify_finding_source(
+    state: tauri::State<'_, WorkspaceState>,
+    workspace_id: String,
+    path: String,
+    repository: String,
+    host: String,
+    commit: String,
+) -> Result<(), String> {
+    let folder = root(&state, &workspace_id)?;
+    verify_revision(&folder, &path, &repository, &host, &commit).await
+}
+
+async fn verify_revision(
+    root: &Path,
+    path: &str,
+    repository: &str,
+    host: &str,
+    commit: &str,
+) -> Result<(), String> {
+    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("La plateforme n’a pas indiqué le commit analysé.".into());
+    }
+    let document = read(&resolve(root, path)?)?;
+    let prefix = git_read(root, &["rev-parse", "--show-prefix"]).await?;
+    if !String::from_utf8_lossy(&prefix).trim().is_empty() {
+        return Err("Ouvrez la racine du dépôt analysé.".into());
+    }
+    let remote = git_read(root, &["config", "--get", "remote.origin.url"]).await?;
+    let actual = git_origin(String::from_utf8_lossy(&remote).trim());
+    if !actual.is_some_and(|(remote_host, name)| {
+        remote_host.eq_ignore_ascii_case(host)
+            && if host.eq_ignore_ascii_case("github.com") {
+                name.eq_ignore_ascii_case(repository)
+            } else {
+                name == repository
+            }
+    }) {
+        return Err("Ce dossier ne correspond pas au dépôt analysé.".into());
+    }
+    let head = git_read(root, &["rev-parse", "HEAD"]).await?;
+    if !String::from_utf8_lossy(&head)
+        .trim()
+        .eq_ignore_ascii_case(commit)
+    {
+        return Err("Ce dossier n’est pas positionné sur le commit analysé.".into());
+    }
+    let source = format!("{commit}:{path}");
+    let size = git_read(root, &["cat-file", "-s", &source]).await?;
+    if String::from_utf8_lossy(&size)
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(u64::MAX)
+        > MAX_FILE
+    {
+        return Err("Le fichier du commit analysé dépasse 4 Mio.".into());
+    }
+    let content = git_read(root, &["cat-file", "blob", &source]).await?;
+    let content =
+        String::from_utf8(content).map_err(|_| "Le fichier analysé n’est pas du texte UTF-8.")?;
+    if document.content.replace("\r\n", "\n") != content.replace("\r\n", "\n") {
+        return Err("Le fichier local diffère de la version analysée.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn choose_workspace(
     app: tauri::AppHandle,
@@ -383,6 +482,69 @@ fn save(path: &Path, content: &str, revision: &str) -> Result<Document, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn finding_revisions_distinguish_same_paths_in_two_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let correct = dir.path().join("correct");
+        let other = dir.path().join("other");
+        for (root, repository) in [(&correct, "a/project"), (&other, "b/project")] {
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::write(root.join("src/main.cpp"), b"int main() {}\n").unwrap();
+            git_read(root, &["init"]).await.unwrap();
+            git_read(
+                root,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    &format!("https://github.com/{repository}.git"),
+                ],
+            )
+            .await
+            .unwrap();
+            git_read(root, &["add", "--", "src/main.cpp"])
+                .await
+                .unwrap();
+            git_read(
+                root,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    "Build",
+                ],
+            )
+            .await
+            .unwrap();
+        }
+        let correct = correct.canonicalize().unwrap();
+        let other = other.canonicalize().unwrap();
+        let sha =
+            String::from_utf8(git_read(&correct, &["rev-parse", "HEAD"]).await.unwrap()).unwrap();
+        let sha = sha.trim();
+        assert!(
+            verify_revision(&correct, "src/main.cpp", "a/project", "github.com", sha)
+                .await
+                .is_ok()
+        );
+        assert!(
+            verify_revision(&other, "src/main.cpp", "a/project", "github.com", sha)
+                .await
+                .is_err()
+        );
+        fs::write(correct.join("src/main.cpp"), b"// modified source\n").unwrap();
+        assert!(
+            verify_revision(&correct, "src/main.cpp", "a/project", "github.com", sha)
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn pages_wide_directories_and_indexes_past_twenty_thousand_files() {
         let dir = tempfile::tempdir().unwrap();

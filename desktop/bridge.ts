@@ -95,6 +95,20 @@ export const desktop = {
   chooseAnalysisFile: (kind: keyof AnalysisOptions, clear = false) =>
     call<AnalysisOptions>("choose_analysis_file", { kind, clear }),
   /** Recent local runs of the open folder, newest first. */
+  verifyFindingSource: (
+    workspaceId: string,
+    path: string,
+    repository: string,
+    host: string,
+    commit: string,
+  ) =>
+    call<void>("verify_finding_source", {
+      workspaceId,
+      path,
+      repository,
+      host,
+      commit,
+    }),
   localHistory: (workspaceId: string) =>
     call<LocalRun[]>("local_history", { workspaceId }),
   localHistoryReport: (workspaceId: string, runId: string) =>

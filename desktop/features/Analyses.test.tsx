@@ -247,7 +247,7 @@ it("keeps a 5,000-finding report bounded while paging and searching", async () =
   });
   const expectPage = (range: string, rows = 50) => {
     expect(within(pagination).getByRole("status").textContent).toBe(range);
-    expect(container.querySelectorAll("button.finding")).toHaveLength(rows);
+    expect(container.querySelectorAll("article.finding")).toHaveLength(rows);
   };
 
   expect(screen.getByRole("heading", { name: "Résultats 5000" })).toBeDefined();
@@ -414,4 +414,54 @@ it("the one button starts whatever analysis the application decides", async () =
     screen.getByRole("button", { name: /Nouvelle analyse/ }),
   );
   expect(newAnalysis).toHaveBeenCalledTimes(1);
+});
+
+it("keeps locationless messages selectable and preserves filters when a report is remounted", async () => {
+  const view = { search: "", severity: "", tool: "", page: 0, selected: "" };
+  const findings = [
+    {
+      rule: "r",
+      level: "warning",
+      path: "",
+      line: 1,
+      tool: "stack",
+      message: "No location",
+    },
+    {
+      rule: "s",
+      level: "error",
+      path: "main.c",
+      line: 14,
+      tool: "ctrace",
+      message: "Has location",
+    },
+  ];
+  const open = vi.fn();
+  const user = userEvent.setup();
+  const first = render(
+    <Findings findings={findings} open={open} view={view} />,
+  );
+  expect(screen.getByText("No location").closest("button")).toBeNull();
+  await user.selectOptions(
+    screen.getByLabelText("Filtrer par sévérité"),
+    "error",
+  );
+  await user.selectOptions(
+    screen.getByLabelText("Filtrer par outil"),
+    "ctrace",
+  );
+  await user.click(screen.getByRole("button", { name: "main.c:14" }));
+  first.unmount();
+  render(
+    <Findings findings={findings} open={open} view={view} restoreFocus={1} />,
+  );
+  expect(
+    (screen.getByLabelText("Filtrer par sévérité") as HTMLSelectElement).value,
+  ).toBe("error");
+  expect(
+    (screen.getByLabelText("Filtrer par outil") as HTMLSelectElement).value,
+  ).toBe("ctrace");
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "main.c:14" }),
+  );
 });

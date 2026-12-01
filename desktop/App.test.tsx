@@ -12,7 +12,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, test, vi } from "vitest";
 import App from "./App";
 import { ConfirmProvider } from "./components/Dialog";
 import { desktop } from "./bridge";
-import type { Workspace } from "./types";
+import type { FindingSource, Workspace } from "./types";
 
 const workspaceA: Workspace = { id: "w1", name: "alpha", path: "/work/alpha" };
 const workspaceB: Workspace = { id: "w2", name: "beta", path: "/work/beta" };
@@ -23,6 +23,7 @@ type CloseHandler = (event: {
 let closeHandler: CloseHandler | undefined;
 const destroy = vi.fn(() => Promise.resolve());
 const saveDrafts = vi.fn<() => Promise<void>>();
+const editorOpen = vi.fn<(path: string, line: number) => Promise<void>>();
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
@@ -43,12 +44,12 @@ vi.mock("./features/WorkspaceEditor", () => ({
       restore?: { paths: string[]; active: string };
       run: (path?: string) => void;
     },
-    ref: React.Ref<{ open: () => Promise<void> }>,
+    ref: React.Ref<{ open: (path: string, line: number) => Promise<void> }>,
   ) {
     const [modified, setModified] = useState(false);
     const draft = useRef(false);
     useImperativeHandle(ref, () => ({
-      open: vi.fn(),
+      open: editorOpen,
       saveDrafts: async () => {
         await saveDrafts();
         draft.current = false;
@@ -85,7 +86,22 @@ vi.mock("./features/Dashboard", () => ({
   ),
 }));
 vi.mock("./features/Repositories", () => ({ Repositories: () => null }));
-vi.mock("./features/Analyses", () => ({ Analyses: () => null }));
+vi.mock("./features/Analyses", () => ({
+  Analyses: (props: {
+    openFinding: (path: string, line: number, source: FindingSource) => void;
+  }) => (
+    <button
+      onClick={() =>
+        props.openFinding("src/main.cpp", 21, {
+          kind: "workspace",
+          workspace: workspaceB,
+        })
+      }
+    >
+      Ouvrir le résultat de beta
+    </button>
+  ),
+}));
 vi.mock("./features/Settings", () => ({ Settings: () => null }));
 vi.mock("./bridge", () => ({
   native: true,
@@ -102,6 +118,7 @@ vi.mock("./bridge", () => ({
     closeWorkspace: vi.fn(),
     cancelLocal: vi.fn(),
     localHistory: vi.fn(),
+    read: vi.fn(),
     analyserStatus: vi.fn(),
     installAnalyser: vi.fn(),
     analyseLocalFolder: vi.fn(),
@@ -123,6 +140,7 @@ beforeEach(() => {
   localStorage.clear();
   saveDrafts.mockResolvedValue(undefined);
   vi.mocked(desktop.checkUpdate).mockResolvedValue(null);
+  editorOpen.mockResolvedValue(undefined);
   vi.mocked(desktop.status).mockResolvedValue({
     signedIn: false,
     baseUrl: "https://api.coretrace.fr/v1",
@@ -541,4 +559,40 @@ it("can stop a cloud run from the footer while confirmation is pending", async (
   status.mockResolvedValue({ phase: "cancelled", spent: true });
   await act(async () => finishConfirmation());
   expect(await screen.findByText(/Analyse annulée/)).toBeDefined();
+});
+
+it("opens a finding in its producing workspace and preserves the report on failure", async () => {
+  vi.mocked(desktop.restoreSession).mockResolvedValue({
+    analyser: null,
+    workspaces: [workspaceA, workspaceB],
+  });
+  vi.mocked(desktop.read).mockResolvedValue({
+    content: "int main() {}",
+    revision: "x",
+  });
+  editorOpen.mockRejectedValueOnce(
+    new Error("Le fichier ne peut pas être ouvert"),
+  );
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await user.click(await screen.findByRole("button", { name: "Analyses" }));
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir le résultat de beta" }),
+  );
+  await screen.findByText("Le fichier ne peut pas être ouvert");
+  expect(desktop.read).toHaveBeenCalledWith(workspaceB.id, "src/main.cpp");
+  expect(editorOpen).toHaveBeenCalledWith("src/main.cpp", 21);
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir le résultat de beta" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Revenir aux résultats" }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Ouvrir le résultat de beta" }),
+  ).toBeDefined();
 });

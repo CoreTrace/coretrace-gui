@@ -23,7 +23,15 @@ import {
 } from "../model";
 import type { CloudModel } from "../useCloud";
 import type { CloudRunModel } from "../useCloudRun";
-import type { Finding, Job, LocalResult, LocalRun, Repository } from "../types";
+import type {
+  Finding,
+  FindingSource,
+  Job,
+  LocalResult,
+  LocalRun,
+  Repository,
+  Workspace,
+} from "../types";
 import { JobRows } from "./Dashboard";
 import { ReportCache } from "../reportCache";
 import { ReportDialog } from "./ReportDialog";
@@ -65,18 +73,60 @@ const MARK: Record<string, { letter: string; label: string }> = {
   info: { letter: "N", label: "Information" },
 };
 
+type FindingsView = {
+  search: string;
+  severity: string;
+  tool: string;
+  page: number;
+  selected: string;
+};
+
+const defaultView = (): FindingsView => ({
+  search: "",
+  severity: "",
+  tool: "",
+  page: 0,
+  selected: "",
+});
+
 export function Findings({
   findings,
   open,
   loading = false,
+  view,
+  restoreFocus = 0,
 }: {
   findings: Finding[];
   open: (path: string, line: number) => void;
   /** Reports are fetched per run; placeholders stand in until they arrive. */
   loading?: boolean;
+  view?: FindingsView;
+  restoreFocus?: number;
 }) {
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
+  const [filters, setFilters] = useState(() => view ?? defaultView());
+  const { search, severity, tool, page, selected } = filters;
+  const section = useRef<HTMLElement>(null);
+  const restored = useRef(0);
+  const tools = useMemo(
+    () =>
+      [...new Set(findings.flatMap((f) => (f.tool ? [f.tool] : [])))].sort(),
+    [findings],
+  );
+  const update = (patch: Partial<FindingsView>) => {
+    const next = { ...filters, ...patch };
+    if (view) Object.assign(view, next);
+    setFilters(next);
+  };
+  useEffect(() => {
+    if (!restoreFocus || restored.current === restoreFocus || !selected) return;
+    const target = section.current?.querySelector<HTMLButtonElement>(
+      '[data-selected="true"]',
+    );
+    if (target) {
+      restored.current = restoreFocus;
+      target.focus();
+    }
+  }, [findings, restoreFocus, selected]);
   const query = search.trim().toLowerCase();
   const { groups, matchCount } = useMemo(() => {
     const bySeverity = new Map<string, Finding[]>(
@@ -85,6 +135,9 @@ export function Findings({
     const other: Finding[] = [];
     bySeverity.set("other", other);
     for (const finding of findings) {
+      const group = bySeverity.has(finding.level) ? finding.level : "other";
+      if ((severity && group !== severity) || (tool && finding.tool !== tool))
+        continue;
       if (
         query &&
         !`${finding.message} ${finding.rule} ${finding.path}`
@@ -93,8 +146,7 @@ export function Findings({
       ) {
         continue;
       }
-      const group = bySeverity.get(finding.level) ?? other;
-      group.push(finding);
+      (bySeverity.get(group) ?? other).push(finding);
     }
     let count = 0;
     const groups = Array.from(bySeverity, ([level, findings]) => {
@@ -103,25 +155,22 @@ export function Findings({
       return { level, findings, start };
     });
     return { groups, matchCount: count };
-  }, [findings, query]);
+  }, [findings, query, severity, tool]);
 
   const lastPage = Math.max(0, Math.ceil(matchCount / FINDINGS_PER_PAGE) - 1);
   const currentPage = Math.min(page, lastPage);
   const start = currentPage * FINDINGS_PER_PAGE;
   const end = Math.min(start + FINDINGS_PER_PAGE, matchCount);
-  const updateSearch = (value: string) => {
-    setSearch(value);
-    setPage(0);
-  };
+  const filtered = !!(query || severity || tool);
   return (
-    <section>
+    <section ref={section}>
       <div className="section-heading">
         <h2>
           Résultats{" "}
           <span className="muted">
             {loading && !findings.length
               ? "…"
-              : query
+              : filtered
                 ? `${matchCount} sur ${findings.length}`
                 : findings.length}
           </span>
@@ -132,11 +181,41 @@ export function Findings({
             aria-label="Filtrer les résultats"
             placeholder="Fichier, règle, message…"
             value={search}
-            onChange={(e) => updateSearch(e.target.value)}
+            onChange={(e) => update({ search: e.target.value, page: 0 })}
           />
         </label>
-        {search && (
-          <button onClick={() => updateSearch("")}>Effacer le filtre</button>
+        <select
+          aria-label="Filtrer par sévérité"
+          value={severity}
+          onChange={(e) => update({ severity: e.target.value, page: 0 })}
+        >
+          <option value="">Toutes les sévérités</option>
+          {Object.entries(GROUP).map(([level, title]) => (
+            <option key={level} value={level}>
+              {title}
+            </option>
+          ))}
+        </select>
+        {tools.length > 0 && (
+          <select
+            aria-label="Filtrer par outil"
+            value={tool}
+            onChange={(e) => update({ tool: e.target.value, page: 0 })}
+          >
+            <option value="">Tous les outils</option>
+            {tools.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        )}
+        {filtered && (
+          <button
+            onClick={() =>
+              update({ search: "", severity: "", tool: "", page: 0 })
+            }
+          >
+            Effacer le filtre
+          </button>
         )}
       </div>
       {loading &&
@@ -162,7 +241,7 @@ export function Findings({
             type="button"
             aria-disabled={currentPage === 0}
             onClick={() => {
-              if (currentPage > 0) setPage(currentPage - 1);
+              if (currentPage > 0) update({ page: currentPage - 1 });
             }}
           >
             Précédent
@@ -174,7 +253,7 @@ export function Findings({
             type="button"
             aria-disabled={currentPage === lastPage}
             onClick={() => {
-              if (currentPage < lastPage) setPage(currentPage + 1);
+              if (currentPage < lastPage) update({ page: currentPage + 1 });
             }}
           >
             Suivant
@@ -190,36 +269,52 @@ export function Findings({
             <h3 className="muted small">
               {GROUP[level]} · {group.length}
             </h3>
-            {group.slice(first, last).map((f, i) => (
-              <button
-                className={`finding ${f.level}`}
-                key={`${f.path}-${f.line}-${first + i}`}
-                disabled={!f.path}
-                title={f.path ? "Ouvrir dans l’éditeur" : "Aucun emplacement"}
-                onClick={() => open(f.path, f.line)}
-              >
-                <div className="inline">
-                  <span
-                    className={`mark ${f.level}`}
-                    title={MARK[f.level]?.label ?? f.level}
-                    aria-label={MARK[f.level]?.label ?? f.level}
-                  >
-                    {MARK[f.level]?.letter ?? f.level.charAt(0).toUpperCase()}
-                  </span>
-                  {/* Where, first: the reader reads the message and jumps to the
-                code, so the place to jump to is the row's leading element. */}
-                  <strong className="location">
-                    <FileCode2 size={13} />
-                    {f.path || "Sans emplacement"}:{f.line}
-                  </strong>
-                  <span className="muted small">
-                    {f.tool} {f.rule}
-                  </span>
-                  {f.origin === "cloud" && <span className="badge">cloud</span>}
-                </div>
-                <p>{f.message}</p>
-              </button>
-            ))}
+            {group.slice(first, last).map((f, i) => {
+              const key = JSON.stringify([
+                f.tool,
+                f.path,
+                f.line,
+                f.rule,
+                f.message,
+                first + i,
+              ]);
+              return (
+                <article className={`finding ${f.level}`} key={key}>
+                  <div className="inline">
+                    <span
+                      className={`mark ${f.level}`}
+                      title={MARK[f.level]?.label ?? f.level}
+                      aria-label={MARK[f.level]?.label ?? f.level}
+                    >
+                      {MARK[f.level]?.letter ?? f.level.charAt(0).toUpperCase()}
+                    </span>
+                    {f.path ? (
+                      <button
+                        type="button"
+                        className="text-button location"
+                        data-selected={selected === key}
+                        aria-current={selected === key ? "true" : undefined}
+                        title="Ouvrir dans l’éditeur"
+                        onClick={() => {
+                          update({ selected: key });
+                          open(f.path, f.line);
+                        }}
+                      >
+                        <FileCode2 size={13} />
+                        {f.path}:{f.line}
+                      </button>
+                    ) : (
+                      <strong>Sans emplacement</strong>
+                    )}
+                    <span className="muted small">
+                      {f.tool} {f.rule}
+                    </span>
+                    {f.origin && <span className="badge">{f.origin}</span>}
+                  </div>
+                  <p>{f.message}</p>
+                </article>
+              );
+            })}
           </div>
         );
       })}
@@ -237,6 +332,9 @@ export function Findings({
 function JobDetail({
   initial,
   cache,
+  uploadedSource,
+  view,
+  restoreFocus,
   cloud,
   close,
   notify,
@@ -245,10 +343,13 @@ function JobDetail({
 }: {
   initial: Job;
   cache: ReportCache;
+  uploadedSource?: Workspace;
+  view: FindingsView;
+  restoreFocus: number;
   cloud: CloudModel;
   close: () => void;
   notify: (message: string) => void;
-  open: (path: string, line: number) => void;
+  open: (path: string, line: number, source: FindingSource) => void;
   rerun: (repo: Repository, ref: string) => void;
 }) {
   const [job, setJob] = useState(initial);
@@ -347,6 +448,20 @@ function JobDetail({
     job.runs.some(
       (run) => !reports[run.id] || reports[run.id].kind === "loading",
     );
+  const source: FindingSource =
+    job.source?.kind === "scm" &&
+    job.source.repo_full_name &&
+    job.source.provider_host &&
+    job.source.commit_sha
+      ? {
+          kind: "revision",
+          repository: job.source.repo_full_name,
+          host: job.source.provider_host,
+          commit: job.source.commit_sha,
+        }
+      : uploadedSource
+        ? { kind: "workspace", workspace: uploadedSource }
+        : { kind: "unknown" };
   const repository = cloud.repositories.find(
     (r) => r.full_name === job.source?.repo_full_name,
   );
@@ -376,7 +491,14 @@ function JobDetail({
         <div>
           <h1>{job.source?.repo_full_name ?? job.label ?? "Analyse cloud"}</h1>
           <p>
-            {job.source?.ref ?? job.source?.commit_sha} · {date(job.created_at)}
+            {[
+              job.source?.provider_host,
+              job.source?.ref,
+              job.source?.commit_sha,
+              date(job.created_at),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
         </div>
         <span className={`badge ${job.conclusion ?? job.status}`}>
@@ -440,7 +562,13 @@ function JobDetail({
         </p>
       )}
       {(validReports > 0 || pendingReports) && (
-        <Findings findings={findings} open={open} loading={pendingReports} />
+        <Findings
+          findings={findings}
+          open={(path, line) => open(path, line, source)}
+          loading={pendingReports}
+          view={view}
+          restoreFocus={restoreFocus}
+        />
       )}
       {finished &&
         job.runs.map((run) => {
@@ -495,6 +623,9 @@ export function Analyses({
   clearDraft,
   notify,
   openFinding,
+  uploadedSource,
+  visible = true,
+  restoreFocus = 0,
   local,
   localRunning,
   launchBusy,
@@ -523,12 +654,15 @@ export function Analyses({
   initialRef: string;
   clearDraft: () => void;
   notify: (message: string) => void;
-  openFinding: (path: string, line: number) => void;
+  openFinding: (path: string, line: number, source: FindingSource) => void;
+  uploadedSource?: Workspace;
+  visible?: boolean;
+  restoreFocus?: number;
   local: LocalResult | null;
   localRunning: boolean;
   launchBusy?: boolean;
   activity?: {
-    workspace: { name: string };
+    workspace: Workspace;
     path?: string;
     error?: string;
   } | null;
@@ -587,18 +721,32 @@ export function Analyses({
   const [status, setStatus] = useState("");
   const confirm = useConfirm();
   const [reporting, setReporting] = useState(false);
+  const views = useRef<Map<string, FindingsView>>(new Map());
+  const viewFor = (key: string) => {
+    let view = views.current.get(key);
+    if (!view) {
+      view = defaultView();
+      if (views.current.size >= 24) {
+        const oldest = views.current.keys().next().value;
+        if (oldest) views.current.delete(oldest);
+      }
+      views.current.set(key, view);
+    }
+    return view;
+  };
   const localReport = useMemo(() => {
     try {
       return {
-        findings: local?.report
-          ? parseFindings(local.report, undefined, "local")
-          : [],
+        findings:
+          visible && local?.report
+            ? parseFindings(local.report, undefined, "local")
+            : [],
         error: "",
       };
     } catch (e) {
       return { findings: [], error: errorMessage(e) };
     }
-  }, [local]);
+  }, [local, visible]);
   useEffect(() => {
     if (initialRepository) {
       setRepositoryId(initialRepository.id);
@@ -660,16 +808,21 @@ export function Analyses({
   return (
     <div className="page">
       {selected ? (
-        <JobDetail
-          key={`${cloud.org}/${selected.id}`}
-          initial={selected}
-          cache={cache}
-          cloud={cloud}
-          close={() => select(null)}
-          notify={notify}
-          open={openFinding}
-          rerun={prepareRerun}
-        />
+        visible && (
+          <JobDetail
+            key={`${cloud.org}/${selected.id}`}
+            initial={selected}
+            cache={cache}
+            view={viewFor(`cloud/${selected.id}`)}
+            restoreFocus={restoreFocus}
+            uploadedSource={uploadedSource}
+            cloud={cloud}
+            close={() => select(null)}
+            notify={notify}
+            open={openFinding}
+            rerun={prepareRerun}
+          />
+        )
       ) : (
         <>
           <div className="page-heading">
@@ -828,7 +981,7 @@ export function Analyses({
               )}
             </section>
           )}
-          {local && (
+          {local && visible && (
             <section className="panel">
               <div className="section-heading">
                 <h2>
@@ -900,7 +1053,25 @@ export function Analyses({
                 </p>
               ))}
               {local.report && !localReport.error ? (
-                <Findings findings={localReport.findings} open={openFinding} />
+                <Findings
+                  key={local.runId}
+                  view={viewFor(`local/${local.runId}`)}
+                  restoreFocus={restoreFocus}
+                  findings={localReport.findings}
+                  open={(path, line) =>
+                    openFinding(
+                      path,
+                      line,
+                      activity
+                        ? {
+                            kind: "workspace",
+                            workspace: activity.workspace,
+                            historical: !!local.historical,
+                          }
+                        : { kind: "unknown" },
+                    )
+                  }
+                />
               ) : (
                 <p className="notice" role="status">
                   {local.historical

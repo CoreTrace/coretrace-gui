@@ -34,6 +34,7 @@ import type {
   Job,
   LocalResult,
   LocalRun,
+  FindingSource,
   Page,
   Repository,
   Workspace,
@@ -279,10 +280,16 @@ export default function App() {
   }, [busy, localRunning]);
   // A cloud run started from the editor is still the reader's run when they
   // move to another tab, so it is owned here and reports itself in notices.
+  const uploadedJobs = useRef(new Map<string, Workspace>());
   const [finishedJob, setFinishedJob] = useState("");
   const cloudRun = useCloudRun({
     notify: setMessage,
     onFinished: (job) => {
+      if (cloudTarget)
+        uploadedJobs.current.set(
+          `${cloudTarget.org}/${job}`,
+          cloudTarget.workspace,
+        );
       setFinishedJob(job);
       void cloud.refresh(["jobs", "limits"]);
     },
@@ -319,12 +326,17 @@ export default function App() {
           : restart
             ? "Redémarrer"
             : "Quitter",
-        anyDirty ? (restart ? "Abandonner et redémarrer" : "Quitter") : undefined,
+        anyDirty
+          ? restart
+            ? "Abandonner et redémarrer"
+            : "Quitter"
+          : undefined,
       );
       if (!decision) return;
       setEndingSession(true);
       if (anyDirty && decision === true) {
-        for (const handle of editorHandles.current.values()) await handle.saveDrafts();
+        for (const handle of editorHandles.current.values())
+          await handle.saveDrafts();
       }
       if (installing) await desktop.cancelAnalyserInstall();
       if (localRunning) await desktop.cancelLocal();
@@ -590,22 +602,119 @@ export default function App() {
       setVisited((old) => (old.has(id) ? old : new Set([...old, id])));
     });
   };
-  const openFinding = (path: string, line: number) => {
-    if (!workspace) {
-      setMessage(
-        "Ouvrez le dossier correspondant dans l’IDE pour accéder à ce fichier.",
-      );
-      return;
-    }
+  const reportScroll = useRef(0);
+  const mainContent = useRef<HTMLElement>(null);
+  const [findingReturn, setFindingReturn] = useState(false);
+  const [restoreFindingFocus, setRestoreFindingFocus] = useState(0);
+  const findRequest = useRef(0);
+  const openFinding = async (
+    path: string,
+    line: number,
+    source: FindingSource,
+  ) => {
+    const request = ++findRequest.current;
+    const from = activeWorkspace.current;
     try {
-      const relative = workspaceRelativePath(path, workspace.path);
+      if (source.kind === "unknown") {
+        if (!workspace)
+          throw new Error(
+            "Ouvrez un dossier pour comparer ce résultat avec les fichiers locaux.",
+          );
+        if (
+          !(await confirm(
+            "Comparer avec le dossier ouvert ?",
+            `Cette analyse ne permet pas de vérifier le dossier ou la révision du fichier. Ouvrir la copie dans ${workspace.name} ?`,
+            "Ouvrir la copie locale",
+          ))
+        )
+          return;
+        source = { kind: "workspace", workspace };
+      } else if (source.kind === "workspace" && source.historical) {
+        if (
+          !(await confirm(
+            "Ouvrir la copie locale ?",
+            `Le rapport provient de ${source.workspace.name}. L’historique ne conserve pas l’état du fichier au moment de l’analyse.`,
+            "Ouvrir la copie locale",
+          ))
+        )
+          return;
+      }
+      const resolvedSource = source;
+      const candidates =
+        resolvedSource.kind === "workspace"
+          ? workspaces.filter(
+              (item) => item.path === resolvedSource.workspace.path,
+            )
+          : [
+              ...workspaces.filter((item) => item.id === from),
+              ...workspaces.filter((item) => item.id !== from),
+            ];
+      let destination: { workspace: Workspace; relative: string } | undefined;
+      let error: unknown;
+      for (const candidate of candidates) {
+        try {
+          const relative = workspaceRelativePath(path, candidate.path);
+          if (resolvedSource.kind === "revision") {
+            await desktop.verifyFindingSource(
+              candidate.id,
+              relative,
+              resolvedSource.repository,
+              resolvedSource.host,
+              resolvedSource.commit,
+            );
+          } else {
+            await desktop.read(candidate.id, relative);
+          }
+          destination = { workspace: candidate, relative };
+          break;
+        } catch (e) {
+          error = e;
+        }
+      }
+      if (!destination) {
+        if (error && candidates.length === 1) throw error;
+        throw new Error(
+          resolvedSource.kind === "revision"
+            ? `Ouvrez ${resolvedSource.repository} au commit ${resolvedSource.commit} pour afficher ce résultat.`
+            : `Ouvrez le dossier ${resolvedSource.workspace.path} pour afficher ce résultat.`,
+        );
+      }
+      if (request !== findRequest.current || activeWorkspace.current !== from)
+        return;
+      const { workspace: target, relative } = destination;
+      if (from && from !== target.id && !(await canSwitch())) return;
+      if (request !== findRequest.current || activeWorkspace.current !== from)
+        return;
+      if (
+        resolvedSource.kind === "revision" &&
+        editorHandles.current.get(target.id)?.hasDrafts(relative)
+      ) {
+        throw new Error(
+          "Enregistrez ou fermez vos brouillons avant d’ouvrir le fichier à la révision analysée.",
+        );
+      }
+      reportScroll.current = mainContent.current?.scrollTop ?? 0;
+      await openEditorPath(target.id, relative, line);
+      if (request !== findRequest.current || activeWorkspace.current !== from)
+        return;
+      setWorkspace(target);
+      activeWorkspace.current = target.id;
+      setFindingReturn(true);
       setPage("workspace");
-      void openEditorPath(workspace.id, relative, line).catch((e) =>
-        setMessage(errorMessage(e)),
-      );
     } catch (e) {
-      setMessage(errorMessage(e));
+      if (request === findRequest.current) {
+        setMessage(errorMessage(e));
+      }
     }
+  };
+  const returnToReport = () => {
+    setFindingReturn(false);
+    setRestoreFindingFocus((value) => value + 1);
+    setPage("analyses");
+    requestAnimationFrame(() => {
+      if (mainContent.current)
+        mainContent.current.scrollTop = reportScroll.current;
+    });
   };
   const selectJob = (job: Job | null) => {
     if (orgRef.current !== cloud.org) return;
@@ -825,6 +934,7 @@ export default function App() {
           </div>
         )}
         <main
+          ref={mainContent}
           className={
             page === "workspace"
               ? "main-content workspace-content"
@@ -833,6 +943,12 @@ export default function App() {
         >
           {page === "home" && (
             <Dashboard
+              localHistory={localHistory}
+              openLocalRun={(run) => {
+                setSelectedJob(null);
+                setPage("analyses");
+                void showLocalRun(run);
+              }}
               cloud={cloud}
               workspace={workspace}
               navigate={setPage}
@@ -864,12 +980,21 @@ export default function App() {
                 if (orgRef.current === cloud.org) setDraftRepo(null);
               }}
               notify={setMessage}
-              openFinding={openFinding}
+              visible={page === "analyses"}
+              restoreFocus={restoreFindingFocus}
+              openFinding={(path, line, source) =>
+                void openFinding(path, line, source)
+              }
+              uploadedSource={
+                selectedJob
+                  ? uploadedJobs.current.get(`${cloud.org}/${selectedJob.id}`)
+                  : undefined
+              }
               local={local}
               localRunning={localRunning}
               launchBusy={analysisBusy}
               activity={
-                localActivity?.workspace.id === workspace?.id
+                local || localActivity?.workspace.id === workspace?.id
                   ? localActivity
                   : null
               }
@@ -887,7 +1012,7 @@ export default function App() {
               workspaceName={workspace?.name}
               cloudRun={cloudRun}
               localHistory={localHistory}
-              workspaceId={workspace?.id}
+              workspaceId={local ? localActivity?.workspace.id : workspace?.id}
               reportedRuns={reportedRuns}
               markReported={(id) =>
                 setReportedNow((old) => new Set([...old, id]))
@@ -912,6 +1037,11 @@ export default function App() {
             />
           )}
           <div className="workspace-host" hidden={page !== "workspace"}>
+            {findingReturn && (
+              <button className="text-button" onClick={returnToReport}>
+                Revenir aux résultats
+              </button>
+            )}
             {workspaces
               .filter(
                 (folder) =>
@@ -1013,6 +1143,9 @@ export default function App() {
               ? "Analyse locale en cours"
               : busy ||
                 {
+                  stop_requested: "Arrêt du travail demandé",
+                  rejected: "Refus de la plateforme",
+                  detached: "Suivi du travail interrompu",
                   packing: "Préparation de l’archive",
                   uploading: "Envoi des fichiers",
                   verifying: "Vérification des fichiers",

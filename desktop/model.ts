@@ -69,22 +69,20 @@ export function parseFindings(
   origin?: "local" | "cloud",
 ): Finding[] {
   const finding = (value: unknown): Finding | null => {
-    if (
-      !record(value) ||
-      !record(value.location) ||
-      typeof value.message !== "string" ||
-      typeof value.location.path !== "string" ||
-      typeof value.location.line !== "number"
-    )
-      return null;
+    if (!record(value) || typeof value.message !== "string") return null;
+    const location = record(value.location) ? value.location : undefined;
+    const line = location?.line;
     return {
       rule: String(value.rule_id ?? ""),
       level: String(value.level ?? "note"),
       message: value.message,
-      path: value.location.path,
-      line: value.location.line,
-      tool,
-      origin,
+      path: typeof location?.path === "string" ? location.path : "",
+      line:
+        typeof line === "number" && Number.isSafeInteger(line) && line > 0
+          ? line
+          : 1,
+      tool: typeof value.tool === "string" ? value.tool : tool,
+      ...(origin ? { origin } : {}),
     };
   };
   let parsed: unknown;
@@ -113,6 +111,11 @@ export function parseFindings(
   if (Array.isArray(parsed.runs)) {
     const sarif = parsed.runs.flatMap((run) => {
       if (!record(run) || !Array.isArray(run.results)) return [];
+      const driver =
+        record(run.tool) && record(run.tool.driver)
+          ? run.tool.driver
+          : undefined;
+      const runTool = typeof driver?.name === "string" ? driver.name : tool;
       return run.results.flatMap((result) => {
         if (
           !record(result) ||
@@ -123,14 +126,21 @@ export function parseFindings(
         const location = Array.isArray(result.locations)
           ? result.locations[0]?.physicalLocation
           : undefined;
+        const component =
+          record(result.rule) && record(result.rule.toolComponent)
+            ? result.rule.toolComponent
+            : undefined;
+        const line = Number(location?.region?.startLine ?? 1);
         return [
           {
             rule: String(result.ruleId ?? ""),
             level: String(result.level ?? "warning"),
             message: result.message.text,
             path: String(location?.artifactLocation?.uri ?? ""),
-            line: Number(location?.region?.startLine ?? 1),
-            tool,
+            line: Number.isSafeInteger(line) && line > 0 ? line : 1,
+            tool:
+              typeof component?.name === "string" ? component.name : runTool,
+            ...(origin ? { origin } : {}),
           },
         ];
       });

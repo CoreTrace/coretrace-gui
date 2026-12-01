@@ -83,6 +83,11 @@ export type CloudReport =
   | { kind: "unavailable"; reason: string }
   | { kind: "unreadable"; reason: string };
 
+export type FindingSource =
+  | { kind: "workspace"; workspace: Workspace; historical?: boolean }
+  | { kind: "revision"; repository: string; host: string; commit: string }
+  | { kind: "unknown" };
+
 export interface Finding {
   rule: string;
   level: string;
