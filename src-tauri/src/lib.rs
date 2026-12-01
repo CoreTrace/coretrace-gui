@@ -3,6 +3,7 @@ mod analysis;
 mod cloud;
 mod cloud_run;
 mod github;
+mod local_tool_config;
 mod local_tool_options;
 mod pack;
 mod settings;

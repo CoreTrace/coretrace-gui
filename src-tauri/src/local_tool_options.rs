@@ -1,6 +1,7 @@
+use crate::local_tool_config::{read_config, selected_tools};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{io::Read, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 use tokio::process::Command;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -74,39 +75,12 @@ async fn probe(executable: &Path, flag: &str) -> Option<String> {
 }
 
 fn config_stack(config: Option<&Path>) -> Option<bool> {
-    let Some(path) = config else {
-        // The existing no-config launch invokes ctrace --static, including stack.
-        return Some(true);
-    };
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > 1024 * 1024 {
+    let raw = config.map(read_config).transpose().ok()?;
+    let selection = selected_tools(raw.as_ref()).ok()?;
+    if !selection.static_analysis && !selection.names.contains(&"ctrace_stack_analyzer") {
         return None;
     }
-    let raw: Value = serde_json::from_slice(&bytes).ok()?;
-    let invokes_stack = |value: &Value| {
-        value.as_str().is_some_and(|name| {
-            name.split(',')
-                .any(|name| name.trim() == "ctrace_stack_analyzer")
-        })
-    };
-    let tools = raw
-        .pointer("/analysis/invoke")
-        .or_else(|| raw.get("invoke"));
-    let stack = raw.pointer("/analysis/static").and_then(Value::as_bool) == Some(true)
-        || tools.is_some_and(|tools| {
-            invokes_stack(tools)
-                || tools
-                    .as_array()
-                    .is_some_and(|array| array.iter().any(invokes_stack))
-        });
-    if !stack {
-        return None;
-    }
+    let raw = &raw.unwrap_or(Value::Null);
     let smt = raw
         .get("stack_analyzer")
         .or_else(|| raw.get("stack-analyzer"))
