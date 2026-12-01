@@ -6,7 +6,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use tauri::Manager;
 
 /// Local runs kept per folder. Enough to see what was analysed lately and
@@ -16,7 +15,20 @@ const LOCAL_REPORT_BYTES: usize = 1024 * 1024;
 const LOCAL_REPORT_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 const LOCAL_REPORT_READ_BYTES: u64 = 10 * 1024 * 1024;
 const REPORT_STORAGE_VERSION: u8 = 1;
-static SESSION_LOCK: Mutex<()> = Mutex::new(());
+// The index is replaced atomically. Lock a stable sibling so another Desktop
+// process cannot reconcile staged reports or overwrite a concurrent update.
+fn lock_session(index: &Path) -> Result<std::fs::File, String> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(index.with_file_name("session.lock"))
+        .map_err(|e| format!("Impossible d’ouvrir le verrou de la session locale : {e}"))?;
+    lock.lock()
+        .map_err(|e| format!("Impossible de verrouiller la session locale : {e}"))?;
+    Ok(lock)
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,9 +39,8 @@ pub struct LocalCoverage {
     pub unreadable: usize,
 }
 
-/// One analysis run on this machine, as the history shows it. The tool's raw
-/// output is not kept: it is large, and the report is what the reader comes
-/// back for.
+/// Metadata for a local run. New report previews and full folder-run artifacts
+/// live in separate files so browsing history only transfers this small row.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalRun {
@@ -226,7 +237,7 @@ pub async fn local_history_report(
     let key = folder_key(&root(&workspace, &workspace_id)?);
     let path = file(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let _lock = SESSION_LOCK.lock().unwrap();
+        let _lock = lock_session(&path)?;
         let settings = read_settings(&path)?;
         let run = settings
             .local_runs
@@ -422,7 +433,7 @@ fn cleanup_orphan_reports(path: &Path, settings: &Settings) {
 
 fn read_session(app: &tauri::AppHandle) -> Result<Settings, String> {
     let path = file(app)?;
-    let _lock = SESSION_LOCK.lock().unwrap();
+    let _lock = lock_session(&path)?;
     read_settings(&path)
 }
 
@@ -431,7 +442,7 @@ pub(crate) fn try_update(
     change: impl FnOnce(&Path, &mut Settings) -> Result<Vec<PathBuf>, String>,
 ) -> Result<(), String> {
     let path = file(app)?;
-    let _lock = SESSION_LOCK.lock().unwrap();
+    let _lock = lock_session(&path)?;
     let mut settings = read_settings(&path)?;
     let removed = change(&path, &mut settings)?;
     save_settings(&path, &settings)?;
@@ -488,7 +499,7 @@ pub fn restore_session(
 ) -> Result<RestoredSession, String> {
     let remembered = {
         let path = file(&app)?;
-        let _lock = SESSION_LOCK.lock().unwrap();
+        let _lock = lock_session(&path)?;
         let settings = read_settings(&path)?;
         // A crash between an artifact and its index commit may leave only an orphan.
         cleanup_orphan_reports(&path, &settings);
@@ -528,6 +539,24 @@ pub fn open_notices(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_sessions_preserve_each_index_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session.json");
+        std::thread::scope(|scope| {
+            for id in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    let _lock = lock_session(path).unwrap();
+                    let mut settings = read_settings(path).unwrap();
+                    settings.workspaces.push(PathBuf::from(id.to_string()));
+                    save_settings(path, &settings).unwrap();
+                });
+            }
+        });
+        assert_eq!(read_settings(&path).unwrap().workspaces.len(), 8);
+    }
     use serde_json::json;
 
     #[test]
