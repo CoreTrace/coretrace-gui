@@ -19,19 +19,12 @@ export function invalidateCoverage() {
   revision++;
   for (const listener of listeners) listener();
 }
-function probe(key: string) {
+export function prepareCoverage(key: string) {
   if (cached?.key === key) return cached.probe;
-  const pending = desktop
-    .probeTools()
-    .then((rows) => {
-      if (!rows.length)
-        throw new Error(msg("Aucun outil n’a pu être vérifié."));
-      return rows;
-    })
-    .catch((e) => {
-      if (cached?.probe === pending) cached = undefined;
-      throw e;
-    });
+  const pending = desktop.probeTools().catch((e) => {
+    if (cached?.probe === pending) cached = undefined;
+    throw e;
+  });
   cached = { key, probe: pending };
   return pending;
 }
@@ -45,7 +38,7 @@ export function ToolCoverage({ analyser }: { analyser: string }) {
     let active = true;
     setCoverage(null);
     setError("");
-    void probe(analyser).then(
+    void prepareCoverage(analyser).then(
       (rows) => {
         if (active) setCoverage(rows);
       },
@@ -69,25 +62,32 @@ export function ToolCoverage({ analyser }: { analyser: string }) {
       </p>
     );
   return (
-    <p className="muted small tool-probe" role="status">
+    <div className="muted small tool-probe" role="status">
       {coverage === null ? (
         msg("Vérification des outils locaux…")
       ) : (
         <>
           {coverage.map((tool) => (
-            <span key={tool.name} className={tool.found ? "found" : "absent"}>
+            <p key={tool.name} className={tool.found ? "found" : "absent"}>
               {tool.found ? "✓" : "✗"} {tool.name}
-            </span>
+              {tool.version && ` · ${tool.version}`}
+              {tool.action && <> · {tool.action}</>}
+            </p>
           ))}
           {coverage.some((tool) => !tool.found) ? (
-            <span>
-              {msg("— les outils absents ne produisent aucun résultat.")}
-            </span>
+            <>
+              <span>Les outils absents ne produisent aucun résultat.</span>
+              <button onClick={invalidateCoverage}>
+                {msg("Revérifier les outils")}
+              </button>
+            </>
+          ) : !coverage.length ? (
+            <span>Aucun outil sélectionné dans cette configuration.</span>
           ) : (
             <span>{msg("Tous les outils vérifiés sont disponibles.")}</span>
           )}
         </>
       )}
-    </p>
+    </div>
   );
 }

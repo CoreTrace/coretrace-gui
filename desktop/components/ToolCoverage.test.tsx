@@ -43,24 +43,25 @@ it("distinguishes a pending probe, missing coverage and verified coverage", asyn
   expect(desktop.probeTools).toHaveBeenCalledTimes(2);
 });
 
-it.each(["empty", "failure"] as const)(
-  "makes an %s probe retryable without treating it as complete",
-  async (failure) => {
-    if (failure === "empty")
-      vi.mocked(desktop.probeTools).mockResolvedValueOnce([]);
-    else
-      vi.mocked(desktop.probeTools).mockRejectedValueOnce(new Error("timeout"));
-    vi.mocked(desktop.probeTools).mockResolvedValueOnce([
-      { name: "cppcheck", found: true },
-    ]);
-    render(<ToolCoverage analyser="ctrace" />);
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "indisponible",
-    );
-    expect(desktop.probeTools).toHaveBeenCalledTimes(1);
-    await userEvent.click(
-      screen.getByRole("button", { name: "Revérifier les outils" }),
-    );
-    await screen.findByText("Tous les outils vérifiés sont disponibles.");
-  },
-);
+it("shows when the effective config requests no tools", async () => {
+  vi.mocked(desktop.probeTools).mockResolvedValueOnce([]);
+  render(<ToolCoverage analyser="ctrace" />);
+  expect(await screen.findByText(/Aucun outil sélectionné/)).toBeDefined();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("makes a failed probe retryable without treating it as complete", async () => {
+  vi.mocked(desktop.probeTools).mockRejectedValueOnce(new Error("timeout"));
+  vi.mocked(desktop.probeTools).mockResolvedValueOnce([
+    { name: "cppcheck", found: true },
+  ]);
+  render(<ToolCoverage analyser="ctrace" />);
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "indisponible",
+  );
+  expect(desktop.probeTools).toHaveBeenCalledTimes(1);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Revérifier les outils" }),
+  );
+  await screen.findByText("Tous les outils vérifiés sont disponibles.");
+});

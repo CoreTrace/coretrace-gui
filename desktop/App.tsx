@@ -24,6 +24,7 @@ import { desktop, errorMessage, native, type AnalyserStatus } from "./bridge";
 import { invalidateCoverage } from "./components/ToolCoverage";
 import { DesktopUpdate } from "./components/DesktopUpdate";
 import { Dialog, useConfirm } from "./components/Dialog";
+import { prepareCoverage } from "./components/ToolCoverage";
 import { isLocalSource } from "./launch";
 import {
   AnalysisLaunch,
@@ -280,6 +281,10 @@ export default function App() {
     const timer = setInterval(() => void refreshAnalyser(), 300);
     return () => clearInterval(timer);
   }, [analyser, restoring, installing, managedPreparing]);
+  useEffect(() => {
+    if (native && !restoring && analyser)
+      void prepareCoverage(analyser).catch(() => {});
+  }, [analyser, restoring]);
   const [local, setLocal] = useState<LocalResult | null>(null);
   const [localRunning, setLocalRunning] = useState(false);
   const [localProgress, setLocalProgress] =
@@ -605,6 +610,7 @@ export default function App() {
     setPreparing(true);
     setLaunchError("");
     try {
+      let localAnalyser = analyserInfo?.path;
       if (mode === "local" && !analyserInfo?.path) {
         const path = managedWork.current
           ? await managedWork.current
@@ -617,7 +623,13 @@ export default function App() {
             throw new Error(
               status.managedError || msg("CoreTrace indisponible."),
             );
+          localAnalyser = status.path;
+        } else {
+          localAnalyser = path;
         }
+      }
+      if (mode === "local" && localAnalyser) {
+        await prepareCoverage(localAnalyser);
       }
       await editorHandles.current.get(target.id)?.saveDrafts(path);
       setSelectedJob(null);

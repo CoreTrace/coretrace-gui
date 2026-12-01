@@ -7,6 +7,7 @@ mod local_tool_options;
 mod pack;
 mod settings;
 mod support;
+mod tools;
 mod updates;
 mod workspace;
 
@@ -19,6 +20,7 @@ pub fn run() {
         .manage(workspace::WorkspaceState::default())
         .manage(analysis::AnalysisState::default())
         .manage(analyser::Installer::default())
+        .manage(tools::Toolchain::default())
         .manage(cloud::Cloud::new().expect("invalid CoreTrace platform configuration"))
         .manage(cloud_run::RunState::default())
         .invoke_handler(tauri::generate_handler![
@@ -50,7 +52,7 @@ pub fn run() {
             analysis::analyse_local_folder,
             analysis::local_analysis_progress,
             analysis::open_local_artifacts,
-            analysis::probe_tools,
+            tools::probe_tools,
             support::support_candidates,
             support::support_choose_file,
             support::support_os,

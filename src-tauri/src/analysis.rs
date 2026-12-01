@@ -39,6 +39,7 @@ pub struct AnalysisOptions {
     compile_commands: Option<PathBuf>,
     #[serde(skip)]
     overrides: LocalToolOverrides,
+    managed_bin: Option<PathBuf>,
 }
 
 // Keep canonical paths for filesystem authorization; normalize only at the CLI boundary.
@@ -167,52 +168,12 @@ fn generated_database(root: &Path, input: &Path, destination: &Path) -> Result<P
     Ok(database)
 }
 
-/// Whether a tool ctrace calls can be found on this machine.
-#[derive(Serialize)]
-pub struct ToolStatus {
-    pub name: String,
-    pub found: bool,
-}
-
-/// Looks for the external tools ctrace runs. A run that reports "0 findings"
-/// because three of its tools are missing looks like a clean file; saying
-/// which tools are absent, before the first run, is the difference.
-#[tauri::command]
-pub async fn probe_tools() -> Vec<ToolStatus> {
-    async fn found(program: &str, args: &[&str]) -> bool {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .kill_on_drop(true)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        command.creation_flags(0x08000000);
-        matches!(
-            tokio::time::timeout(Duration::from_secs(5), command.status()).await,
-            Ok(Ok(status)) if status.success()
-        )
-    }
-    let locate = if cfg!(windows) { "where.exe" } else { "which" };
-    let python = if cfg!(windows) { "python" } else { "python3" };
-    let (cppcheck, tscancode, ikos, flawfinder) = tokio::join!(
-        found(locate, &["cppcheck"]),
-        found(locate, &["tscancode"]),
-        found(locate, &["ikos"]),
-        found(python, &["-m", "flawfinder", "--version"])
-    );
-    [
-        ("cppcheck", cppcheck),
-        ("tscancode", tscancode),
-        ("ikos", ikos),
-        ("flawfinder", flawfinder),
-    ]
-    .into_iter()
-    .map(|(name, found)| ToolStatus {
-        name: name.into(),
-        found,
-    })
-    .collect()
+pub(crate) fn active_config(
+    state: &AnalysisState,
+) -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
+    let executable = state.executable.lock().map_err(|error| error.to_string())?;
+    let options = state.options.lock().map_err(|error| error.to_string())?;
+    Ok((executable.clone(), options.config.clone()))
 }
 
 #[tauri::command]
@@ -660,6 +621,7 @@ pub async fn analyse_local(
             result = overrides.validate(&executable, options.config.as_deref()) => result?,
         };
     }
+    options.managed_bin = crate::tools::managed_bin(&app).await;
     let started_at = crate::settings::now_unix();
     let mut view = run_analysis(&executable, &root, &input, &options, receiver).await?;
     let history = view.as_history(started_at, path, 1);
@@ -741,6 +703,12 @@ async fn run_analysis_with_database(
         }
     };
     let mut command = Command::new(executable);
+    if let Some(bin) = &options.managed_bin {
+        let system_path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(bin.clone()).chain(std::env::split_paths(&system_path));
+        let path = std::env::join_paths(paths).map_err(|error| error.to_string())?;
+        command.env("PATH", path);
+    }
     if let Some(config) = &options.config {
         command.arg("--config").arg(tool_path(config));
     } else {
@@ -1010,6 +978,7 @@ pub async fn analyse_local_folder(
             return Err("Analysis was stopped".into());
         }
     }
+    options.managed_bin = crate::tools::managed_bin(&app).await;
     let started_at = crate::settings::now_unix();
     let run_id = uuid::Uuid::new_v4().to_string();
     let artifacts = artifact_root(&app)?.join(&run_id);

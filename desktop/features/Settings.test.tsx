@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { desktop } from "../bridge";
+import { invalidateCoverage } from "../components/ToolCoverage";
 import { Settings } from "./Settings";
 import type { CloudModel } from "../useCloud";
 vi.mock("../bridge", () => ({
@@ -111,6 +112,27 @@ it("names the tools that are missing before the first run", async () => {
   expect(probe.textContent).toContain("✓ cppcheck");
   expect(probe.textContent).toContain("✗ flawfinder");
   expect(probe.textContent).toContain("aucun résultat");
+});
+
+it("names the failing tool’s prerequisite and shows when a retry repairs it", async () => {
+  invalidateCoverage();
+  vi.mocked(desktop.probeTools)
+    .mockResolvedValueOnce([
+      {
+        name: "flawfinder",
+        found: false,
+        action: "Installez Python 3 avec venv.",
+      },
+    ])
+    .mockResolvedValueOnce([
+      { name: "flawfinder", found: true, version: "2.0.20" },
+    ]);
+  show(null);
+  expect(await screen.findByText(/Installez Python 3 avec venv/)).toBeDefined();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Revérifier les outils" }),
+  );
+  expect(await screen.findByText(/✓ flawfinder · 2.0.20/)).toBeDefined();
 });
 
 it("opens the third-party licences from the About panel", async () => {

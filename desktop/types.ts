@@ -89,6 +89,8 @@ export interface LocalResult {
 export interface ToolStatus {
   name: string;
   found: boolean;
+  version?: string | null;
+  action?: string | null;
 }
 /** What the desktop sends when a tool failed. */
 export interface ReportBody {
