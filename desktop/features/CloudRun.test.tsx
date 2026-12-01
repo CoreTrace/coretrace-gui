@@ -49,7 +49,8 @@ it("shows the cost and waits for explicit approval in the run panel", async () =
   });
   show();
   const price = await screen.findByText(/4\s?000 CTU/);
-  expect(price.textContent).toContain("Rien n’a encore été débité");
+  expect(price.textContent).toContain("Cette analyse coûtera");
+  await userEvent.click(screen.getByText("Détails du devis"));
   expect(
     screen.getByText(/Organisation : quoted-org.*Valable jusqu’au/),
   ).toBeDefined();

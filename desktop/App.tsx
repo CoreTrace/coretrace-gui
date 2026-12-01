@@ -1,3 +1,4 @@
+import { QuoteDecision } from "./components/QuoteDecision";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -22,7 +23,7 @@ import { DesktopUpdate } from "./components/DesktopUpdate";
 import { Dialog, useConfirm } from "./components/Dialog";
 import { isLocalSource } from "./launch";
 import { AnalysisLaunch, type LaunchTarget } from "./features/AnalysisLaunch";
-import { describe, quoteDetails, running, useCloudRun } from "./useCloudRun";
+import { describe, running, useCloudRun } from "./useCloudRun";
 import { Login } from "./components/Login";
 import { Dashboard } from "./features/Dashboard";
 import { Repositories } from "./features/Repositories";
@@ -30,7 +31,7 @@ import { Analyses } from "./features/Analyses";
 import { Settings } from "./features/Settings";
 import type { EditorHandle } from "./features/WorkspaceEditor";
 import { useCloud } from "./useCloud";
-import { typicalSeconds, workspaceRelativePath } from "./model";
+import { workspaceRelativePath } from "./model";
 import type {
   Job,
   LocalFolderProgress,
@@ -173,9 +174,6 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", prevent);
   }, [anyDirty]);
   const [busy, setBusy] = useState("");
-  // Nothing can spin when the system disallows animation, so the banner counts
-  // real seconds instead: a number that changes is proof the work is alive.
-  const [waited, setWaited] = useState(0);
   const [message, setMessage] = useState("");
   // A message is information; it leaves on its own unless the reader is
   // reading it. Decisions and offers are separate notices and stay.
@@ -287,18 +285,6 @@ export default function App() {
       live = false;
     };
   }, [workspace, localRunning]);
-  useEffect(() => {
-    if (!busy && !localRunning) {
-      setWaited(0);
-      return;
-    }
-    const started = Date.now();
-    const tick = setInterval(
-      () => setWaited(Math.floor((Date.now() - started) / 1000)),
-      1000,
-    );
-    return () => clearInterval(tick);
-  }, [busy, localRunning]);
   const folderRunning = localRunning && !localActivity?.path;
   useEffect(() => {
     if (!native || !folderRunning) {
@@ -1232,11 +1218,7 @@ export default function App() {
             {running(cloudRun.phase) ? (
               <>
                 <LoaderCircle className="spin" size={13} />
-                {describe(
-                  cloudRun.phase,
-                  cloudRun.seconds,
-                  typicalSeconds(cloud.jobs),
-                )}
+                {describe(cloudRun.phase)}
                 {cloudPhase !== "stop_requested" && (
                   <button
                     className="text-button"
@@ -1252,7 +1234,6 @@ export default function App() {
                 {localProgress?.discovering
                   ? "Découverte des sources"
                   : "Analyse locale en cours"}{" "}
-                · {waited} s
                 {localProgress && (
                   <>
                     {" · "}
@@ -1277,13 +1258,12 @@ export default function App() {
               <>
                 <LoaderCircle className="spin" size={13} />
                 {busy}
-                {waited > 0 && ` · ${waited} s`}
               </>
             ) : cloudPhase === "cancelled" ||
               cloudPhase === "rejected" ||
               cloudPhase === "detached" ? (
               <>
-                {describe(cloudRun.phase, 0)}
+                {describe(cloudRun.phase)}
                 {cloudRun.phase.phase === "detached" && visibleCloudTarget && (
                   <button
                     className="text-button"
@@ -1307,27 +1287,8 @@ export default function App() {
       {/* A quote is a decision, not news: nothing is spent until it is taken,
           so it is offered wherever the reader happens to be. */}
       {quote && (page !== "analyses" || selectedJob) && (
-        <div className="toast decision" role="alert">
-          <span>
-            <strong>
-              {quote.ctu.toLocaleString("fr-FR")} CTU seront débités
-            </strong>
-            <small>Rien n’a encore été débité pour cette analyse.</small>
-            <small>{quoteDetails(quote)}</small>
-          </span>
-          <button
-            className="primary"
-            disabled={cloudRun.busy}
-            onClick={() => void cloudRun.approve(quote.job)}
-          >
-            Lancer l’analyse
-          </button>
-          <button
-            disabled={cloudRun.busy}
-            onClick={() => void cloudRun.cancel(quote.job)}
-          >
-            Refuser
-          </button>
+        <div className="toast decision">
+          <QuoteDecision quote={quote} run={cloudRun} />
         </div>
       )}
       {finishedJob &&
@@ -1469,7 +1430,6 @@ export default function App() {
             <p className="operation">
               <LoaderCircle className="spin" size={16} />
               {busy}
-              {waited > 0 && <span className="muted"> · {waited} s</span>}
             </p>
           ) : (
             <p className="muted small">

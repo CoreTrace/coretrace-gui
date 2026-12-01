@@ -11,15 +11,7 @@ import {
 } from "lucide-react";
 import { desktop, errorMessage } from "../bridge";
 import { useConfirm } from "../components/Dialog";
-import {
-  billed,
-  date,
-  duration,
-  number,
-  outcome,
-  terminal,
-  typicalSeconds,
-} from "../model";
+import { billed, date, duration, number, outcome, terminal } from "../model";
 import type { CloudModel } from "../useCloud";
 import type { CloudRunModel } from "../useCloudRun";
 import type {
@@ -942,7 +934,6 @@ export function Analyses({
                 run={cloudRun}
                 workspace={workspaceId ?? ""}
                 org={cloud.org}
-                typical={typicalSeconds(cloud.jobs)}
                 showStart={false}
                 target={cloudTarget}
                 openResult={openCloudResult}

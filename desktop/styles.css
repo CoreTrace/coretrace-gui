@@ -1727,3 +1727,37 @@ progress {
   max-width: 100%;
   accent-color: var(--accent);
 }
+
+.quote-decision,
+.run-outcome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+}
+.quote-decision {
+  width: 100%;
+}
+.quote-decision details {
+  margin-top: 6px;
+  font-size: 0.875rem;
+}
+.quote-decision summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.quote-decision details p {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+.quote-actions,
+.run-outcome > span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.run-outcome {
+  margin-top: 12px;
+}

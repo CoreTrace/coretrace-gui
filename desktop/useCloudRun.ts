@@ -18,8 +18,6 @@ export function running(phase: CloudPhase): boolean {
 
 export type CloudRunModel = {
   phase: CloudPhase;
-  /** Seconds since the current phase began. */
-  seconds: number;
   busy: boolean;
   /** Each resolves to whether the platform accepted the action; the reason
       for a refusal has already been shown. */
@@ -45,17 +43,14 @@ export function useCloudRun({
 }): CloudRunModel {
   const [status, setStatus] = useState<{
     phase: CloudPhase;
-    startedAt: number;
     needsRefresh: boolean;
   } | null>(null);
   const [pending, setPending] = useState(0);
-  const [clock, setClock] = useState(0);
   const statusRequest = useRef(0);
   const phase = status?.phase ?? IDLE;
-  const startedAt = running(phase) ? status?.startedAt : undefined;
   const busy = pending > 0;
   const watching =
-    status === null || status.needsRefresh || busy || startedAt !== undefined;
+    status === null || status.needsRefresh || busy || running(phase);
   // Runs already announced. A run finishes once, however many times the status
   // is polled afterwards.
   const announced = useRef(new Set<string>());
@@ -67,7 +62,6 @@ export function useCloudRun({
     try {
       const next = await desktop.cloudRunStatus();
       if (request !== statusRequest.current) return;
-      const observedAt = Date.now();
       setStatus((current) => {
         if (
           current &&
@@ -80,16 +74,7 @@ export function useCloudRun({
             ? { ...current, needsRefresh: false }
             : current;
         }
-        const samePhase =
-          current?.phase.phase === next.phase &&
-          (next.phase !== "running" ||
-            (current.phase.phase === "running" &&
-              current.phase.job === next.job));
-        return {
-          phase: next,
-          startedAt: samePhase ? current.startedAt : observedAt,
-          needsRefresh: false,
-        };
+        return { phase: next, needsRefresh: false };
       });
     } catch {
       if (request !== statusRequest.current) return;
@@ -126,15 +111,6 @@ export function useCloudRun({
       clearTimeout(timer);
     };
   }, [poll, watching]);
-
-  useEffect(() => {
-    if (startedAt === undefined) return;
-    // Animations may be switched off system-wide, and then nothing can turn. A
-    // count that ticks every second is motion the reader can trust: it is the
-    // real elapsed time, not decoration.
-    const tick = setInterval(() => setClock(Date.now()), 1000);
-    return () => clearInterval(tick);
-  }, [startedAt]);
 
   useEffect(() => {
     if (phase.phase === "done" && !announced.current.has(phase.job)) {
@@ -202,10 +178,6 @@ export function useCloudRun({
 
   return {
     phase,
-    seconds:
-      startedAt === undefined
-        ? 0
-        : Math.max(0, Math.floor((clock - startedAt) / 1000)),
     busy,
     start: (workspace, org) =>
       guard(() => desktop.startCloudRun(workspace, org)),
@@ -235,46 +207,20 @@ function megabytes(bytes: number): string {
     : `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
 }
 
-/** mm:ss since a phase began. */
-export function elapsed(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return m > 0 ? `${m} min ${String(s).padStart(2, "0")} s` : `${s} s`;
-}
-
-/**
- * What the run is doing right now, in one line, or null when nothing is.
- * Shared by the panel in the Analyses tab and the notice everywhere else, so
- * the reader is told the same thing wherever they look.
- *
- * Every line carries a figure that changes — a count, a size, the seconds —
- * because animations may be switched off system-wide, and a line that changes
- * is the only proof that anything is still happening.
- */
-export function describe(
-  phase: CloudPhase,
-  seconds: number,
-  typical?: number,
-): string | null {
-  const time = elapsed(seconds);
+export function describe(phase: CloudPhase): string | null {
   switch (phase.phase) {
     case "packing":
-      return `Préparation de l’archive : ${phase.files} fichiers (${megabytes(phase.bytes)}) · ${time}`;
+      return `Préparation de l’archive : ${phase.files} fichiers (${megabytes(phase.bytes)})`;
     case "uploading":
-      return `Envoi de ${phase.files} fichiers (${phase.transferred ? megabytes(phase.transferred) : "0 Ko"} sur ${megabytes(phase.total)}) · ${time}`;
+      return `Envoi de ${phase.files} fichiers (${phase.transferred ? megabytes(phase.transferred) : "0 Ko"} sur ${megabytes(phase.total)})`;
     case "verifying":
-      return `Vérification par la plateforme · ${time}`;
+      return "Vérification par la plateforme";
     case "quoting":
-      return `Calcul du coût · ${time}`;
+      return "Calcul du coût";
     case "stop_requested":
       return "Arrêt demandé…";
-    case "running": {
-      const base = `Analyse en cours dans le cloud · ${time}`;
-      if (typical === undefined) return base;
-      return seconds < typical
-        ? `${base} · environ ${elapsed(typical - seconds)} restant`
-        : `${base} · plus longue que d’habitude`;
-    }
+    case "running":
+      return "Analyse en cours dans le cloud";
     case "rejected":
       return `Analyse refusée. ${phase.reason}`;
     case "detached":

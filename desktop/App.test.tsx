@@ -561,7 +561,7 @@ it("shows the reviewed quote in the global toast and dismisses its expiry notice
     </ConfirmProvider>,
   );
   expect(
-    (await screen.findByText(/0 CTU seront débités/)).textContent,
+    (await screen.findByText(/Cette analyse coûtera 0 CTU/)).textContent,
   ).toBeDefined();
   expect(
     screen.getByText(/Organisation : quote-org.*Valable jusqu’au/),
@@ -578,7 +578,7 @@ it("shows the reviewed quote in the global toast and dismisses its expiry notice
     job: "job-42",
   });
   const expired = await screen.findByText(/Le devis pour quote-org a expiré/);
-  expect(screen.queryByText(/0 CTU seront débités/)).toBeNull();
+  expect(screen.queryByText(/Cette analyse coûtera 0 CTU/)).toBeNull();
   expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Fermer le message" }));
   expect(expired.isConnected).toBe(false);
@@ -609,7 +609,7 @@ it("can stop a cloud run from the footer while confirmation is pending", async (
   );
   const user = userEvent.setup();
   await user.click(
-    await screen.findByRole("button", { name: "Lancer l’analyse" }),
+    await screen.findByRole("button", { name: "Confirmer le devis" }),
   );
   status.mockResolvedValue({ phase: "running", job: "job-42" });
   const stop = await screen.findByRole(
