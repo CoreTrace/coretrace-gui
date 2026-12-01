@@ -187,6 +187,7 @@ fn supported_macos() -> bool {
 
 #[derive(Default)]
 struct Transfer {
+    started: AtomicBool,
     received: AtomicU64,
     cancelled: AtomicBool,
     wake: Notify,
@@ -276,6 +277,7 @@ pub fn analyser_status(
         .lock()
         .map_err(|e| e.to_string())?
         .as_ref()
+        .filter(|transfer| transfer.started.load(Ordering::Acquire))
         .map(|transfer| transfer.received.load(Ordering::Relaxed));
     let available = installer
         .candidate
@@ -551,6 +553,7 @@ async fn prepare(
         if let Some(problem) = prerequisite() {
             return Err(problem.into());
         }
+        transfer.started.store(true, Ordering::Release);
         let executable = install_release(&root, package, &transfer).await?;
         let _activation = loop {
             transfer.check()?;

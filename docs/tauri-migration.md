@@ -40,3 +40,9 @@ No production deployment, paid analysis or GitHub publication is performed durin
 
 References: https://v2.tauri.app/start/frontend/vite/ and
 https://v2.tauri.app/plugin/dialog/.
+
+## Managed analyser releases
+
+CoreTrace Desktop discovers stable, compatible ctrace release assets and verifies their SHA-256 digest and executable version before activation. It keeps an explicitly selected custom executable and continues to use the previous managed version if discovery or verification fails.
+
+The v0.85.0 release provides managed packages for Linux x64 and macOS ARM64. Automatic setup on Windows x64 and macOS Intel depends on publishing a compatible `windows-amd64.zip` or `macos-amd64.dmg` asset in the ctrace release, with its GitHub asset digest and the expected distribution layout. Until those assets are available, use **Choose ctrace** in **Settings** to select a compatible executable built or installed separately.

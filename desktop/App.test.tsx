@@ -137,6 +137,7 @@ vi.mock("./bridge", () => ({
     analyseLocalFolder: vi.fn(),
     localAnalysisProgress: vi.fn(),
     prepareAnalyser: vi.fn(),
+    cancelAnalyserInstall: vi.fn(),
     probeTools: vi.fn(),
   },
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -185,6 +186,7 @@ beforeEach(() => {
   });
   vi.mocked(desktop.localAnalysisProgress).mockResolvedValue(null);
   vi.mocked(desktop.prepareAnalyser).mockResolvedValue(null);
+  vi.mocked(desktop.cancelAnalyserInstall).mockResolvedValue(undefined);
   vi.mocked(desktop.closeWorkspace).mockResolvedValue([]);
   vi.mocked(desktop.cancelLocal).mockResolvedValue();
   closeHandler = undefined;
@@ -757,4 +759,124 @@ it("returns from device sign-in to the same cloud launch before sending any file
   expect(launch.textContent).toContain("Vous confirmez les CTU");
   expect(desktop.startCloudRun).not.toHaveBeenCalled();
   expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
+});
+
+it("can cancel a queued local launch before a managed package is discovered", async () => {
+  let cancel!: (error: Error) => void;
+  vi.mocked(desktop.prepareAnalyser).mockReturnValueOnce(
+    new Promise((_, reject) => {
+      cancel = reject;
+    }),
+  );
+  vi.mocked(desktop.cancelAnalyserInstall).mockImplementationOnce(async () =>
+    cancel(new Error("CoreTrace setup cancelled.")),
+  );
+  vi.mocked(desktop.analyserStatus).mockResolvedValue({
+    path: null,
+    installedVersion: null,
+    available: null,
+    received: null,
+  });
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await openWorkspaceA(user);
+  await user.click(screen.getByRole("button", { name: /Nouvelle analyse/ }));
+  const launch = await screen.findByRole("dialog", {
+    name: "Analyser alpha ?",
+  });
+  await user.click(
+    within(launch).getByRole("button", {
+      name: "Analyser après la préparation",
+    }),
+  );
+  expect(within(launch).queryByRole("progressbar")).toBeNull();
+  await user.click(
+    within(launch).getByRole("button", { name: "Annuler le téléchargement" }),
+  );
+  expect(desktop.cancelAnalyserInstall).toHaveBeenCalledOnce();
+  expect(await within(launch).findByText(/setup cancelled/)).toBeDefined();
+  expect(desktop.analyseLocalFolder).not.toHaveBeenCalled();
+  expect(
+    within(launch).getByRole("button", { name: "Choisir ctrace" }),
+  ).toBeDefined();
+});
+
+it("waits for automatic preparation to clean up before closing an otherwise idle desktop", async () => {
+  let finish!: (error: Error) => void;
+  vi.mocked(desktop.prepareAnalyser).mockReturnValueOnce(
+    new Promise((_, reject) => {
+      finish = reject;
+    }),
+  );
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await waitFor(() => expect(desktop.prepareAnalyser).toHaveBeenCalledOnce());
+  await waitFor(() => expect(closeHandler).toBeDefined());
+  const event = { preventDefault: vi.fn() };
+  let closed!: void | Promise<void>;
+  await act(async () => {
+    closed = closeHandler!(event);
+  });
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(desktop.cancelAnalyserInstall).toHaveBeenCalledOnce();
+  expect(destroy).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () => {
+    finish(new Error("CoreTrace setup cancelled."));
+    await closed;
+  });
+  expect(destroy).toHaveBeenCalledOnce();
+});
+
+it("uses the current managed analyser while update discovery is pending and after it fails", async () => {
+  let fail!: (error: Error) => void;
+  vi.mocked(desktop.prepareAnalyser).mockReturnValueOnce(
+    new Promise((_, reject) => {
+      fail = reject;
+    }),
+  );
+  const working = {
+    path: "C:/managed/ctrace.exe",
+    installedVersion: "v0.85.0",
+    available: null,
+    received: null,
+  };
+  vi.mocked(desktop.analyserStatus).mockResolvedValue(working);
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await openWorkspaceA(user);
+  const launchFolder = async () => {
+    await user.click(screen.getByRole("button", { name: /Nouvelle analyse/ }));
+    const launch = await screen.findByRole("dialog", {
+      name: "Analyser alpha ?",
+    });
+    await user.click(
+      within(launch).getByRole("button", { name: "Analyser le dossier" }),
+    );
+  };
+  await launchFolder();
+  await waitFor(() =>
+    expect(desktop.analyseLocalFolder).toHaveBeenCalledOnce(),
+  );
+  vi.mocked(desktop.analyserStatus).mockResolvedValue({
+    ...working,
+    managedError: "Update verification failed.",
+  });
+  await act(async () => fail(new Error("Update verification failed.")));
+  await launchFolder();
+  await waitFor(() =>
+    expect(desktop.analyseLocalFolder).toHaveBeenCalledTimes(2),
+  );
+  expect(desktop.installAnalyser).not.toHaveBeenCalled();
 });

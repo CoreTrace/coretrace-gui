@@ -361,6 +361,12 @@ export default function App() {
   }, [cloudScope]);
   const [endingSession, setEndingSession] = useState(false);
   const exitPending = useRef(false);
+  const stopAnalyserPreparation = async (includeManual = false) => {
+    const pending = managedWork.current;
+    if (!pending && !includeManual) return;
+    await desktop.cancelAnalyserInstall();
+    await pending?.catch(() => {});
+  };
   const prepareExit = async (restart: boolean, finish: () => Promise<void>) => {
     if (exitPending.current) return;
     exitPending.current = true;
@@ -394,8 +400,7 @@ export default function App() {
         for (const handle of editorHandles.current.values())
           await handle.saveDrafts();
       }
-      if (installing || managedWork.current)
-        await desktop.cancelAnalyserInstall();
+      await stopAnalyserPreparation(installing);
       if (localRunning) await desktop.cancelLocal();
       await finish();
     } catch (e) {
@@ -416,16 +421,26 @@ export default function App() {
       .then(async ({ getCurrentWindow }) => {
         const window = getCurrentWindow();
         const off = await window.onCloseRequested(async (event) => {
-          if (
-            !anyDirty &&
-            !localRunning &&
-            !installing &&
-            !preparing &&
-            !exitPending.current
-          )
+          if (exitPending.current) {
+            event.preventDefault();
             return;
+          }
+          if (anyDirty || localRunning || installing || preparing) {
+            event.preventDefault();
+            await exitRef.current(false, () => window.destroy());
+            return;
+          }
+          if (!managedWork.current) return;
           event.preventDefault();
-          await exitRef.current(false, () => window.destroy());
+          exitPending.current = true;
+          try {
+            await stopAnalyserPreparation();
+            await window.destroy();
+          } catch (e) {
+            setMessage(errorMessage(e));
+          } finally {
+            exitPending.current = false;
+          }
         });
         if (disposed) off();
         else unlisten = off;

@@ -171,22 +171,24 @@ export function AnalysisLaunch({
               {analyserError || msg("Vérification de l’analyseur…")}
             </p>
           )}
-          {installing && analyserInfo?.available && (
-            <div role="status">
-              <p>
-                {analyserInfo.received === analyserInfo.available.bytes
-                  ? msg("Vérification et installation…")
-                  : msg("Téléchargement de l’analyseur…")}
-              </p>
-              <progress
-                aria-label={msg("Téléchargement de l’analyseur")}
-                value={analyserInfo.received ?? 0}
-                max={analyserInfo.available.bytes}
-              />
-              <button onClick={cancelInstall}>
-                {msg("Annuler le téléchargement")}
-              </button>
-            </div>
+          {installing &&
+            analyserInfo?.available &&
+            analyserInfo.received != null && (
+              <div role="status">
+                <p>
+                  {analyserInfo.received === analyserInfo.available.bytes
+                    ? msg("Vérification et installation…")
+                    : msg("Téléchargement de l’analyseur…")}
+                </p>
+                <progress
+                  aria-label={msg("Téléchargement de l’analyseur")}
+                  value={analyserInfo.received ?? 0}
+                  max={analyserInfo.available.bytes}
+                />
+              </div>
+            )}
+          {installing && (
+            <button onClick={cancelInstall}>{msg("Annuler le téléchargement")}</button>
           )}
           {analyserInfo?.prerequisite && (
             <div>
