@@ -241,8 +241,7 @@ pub fn support_mark_reported(
     workspace_id: String,
     run_id: String,
 ) -> Result<(), String> {
-    crate::settings::remember_reported(&app, &root(&state, &workspace_id)?, &run_id);
-    Ok(())
+    crate::settings::remember_reported(&app, &root(&state, &workspace_id)?, &run_id)
 }
 
 #[cfg(test)]

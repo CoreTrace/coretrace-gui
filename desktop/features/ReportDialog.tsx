@@ -1,4 +1,5 @@
 import { Send } from "lucide-react";
+import { version } from "../../package.json";
 import { useEffect, useMemo, useState } from "react";
 import { desktop, errorMessage } from "../bridge";
 import { Dialog } from "../components/Dialog";
@@ -8,7 +9,7 @@ import type { LocalResult } from "../types";
 const CAP = 2 * 1024 * 1024;
 const LOG_LIMIT = 512 * 1024;
 const encoder = new TextEncoder();
-import { version } from "../../package.json";
+
 const receipts = new Map<string, string>();
 function readReceipt(key: string) {
   try {
@@ -146,7 +147,13 @@ export function ReportDialog({
     () => encoder.encode(JSON.stringify(payload)).length,
     [payload],
   );
-  const lines = log.split("\n").length;
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const preview = useMemo(
+    () => (previewOpen ? JSON.stringify(payload, null, 2) : ""),
+    [previewOpen, payload],
+  );
+  const logSize = useMemo(() => encoder.encode(log).length, [log]);
+  const lines = useMemo(() => log.split("\n").length, [log]);
   async function addFile() {
     setLoading(true);
     try {
@@ -196,13 +203,14 @@ export function ReportDialog({
     >
       <p>
         Sera envoyé : le journal {log !== output ? "tronqué" : "complet"} de
-        ctrace ({lines} lignes, {kilobytes(encoder.encode(log).length)}), la
-        version de ctrace, votre système et la version de CoreTrace Desktop.
-        Outils concernés : <strong>{tools.join(", ")}</strong>.
+        ctrace ({lines} lignes, {kilobytes(logSize)}), la version de ctrace,
+        votre système et la version de CoreTrace Desktop. Outils concernés :{" "}
+        <strong>{tools.join(", ")}</strong>.
       </p>
       <label>
         Quelles librairies utilisez-vous dans votre projet ?
         <textarea
+          disabled={sending || !!receipt}
           rows={3}
           value={libraries}
           onChange={(e) => setLibraries(e.target.value)}
@@ -240,9 +248,9 @@ export function ReportDialog({
         >
           Ajouter un fichier…
         </button>
-        <details>
+        <details onToggle={(event) => setPreviewOpen(event.currentTarget.open)}>
           <summary>Voir le contenu exact à envoyer</summary>
-          <pre>{JSON.stringify(payload, null, 2)}</pre>
+          {previewOpen && <pre>{preview}</pre>}
         </details>
         <p className={`small ${total > CAP ? "error" : "muted"}`}>
           Total : {kilobytes(total)} sur {kilobytes(CAP)}

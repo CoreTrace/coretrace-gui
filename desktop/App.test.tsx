@@ -46,7 +46,6 @@ vi.mock("./features/WorkspaceEditor", () => ({
   WorkspaceEditor: forwardRef(function FakeEditor(
     props: {
       dirtyChanged: (dirty: boolean) => void;
-      onReady?: () => void;
       workspace: Workspace;
       restore?: { paths: string[]; active: string };
       onReady?: () => void;
@@ -54,7 +53,6 @@ vi.mock("./features/WorkspaceEditor", () => ({
     },
     ref: React.Ref<{ open: (path: string, line: number) => Promise<void> }>,
   ) {
-    useEffect(() => props.onReady?.(), []);
     const [modified, setModified] = useState(false);
     const draft = useRef(false);
     useEffect(() => props.onReady?.(), []);
@@ -434,7 +432,9 @@ it("discloses the first download before consent then runs the selected folder", 
   expect(desktop.installAnalyser).toHaveBeenCalledWith("v0.85.0");
 });
 
-it("uses the installed analyser and shows counters while the folder run is pending", async () => {
+it("shows folder progress and defers update installation until local work finishes", async () => {
+  vi.mocked(desktop.checkUpdate).mockResolvedValue("9.0.0");
+  vi.mocked(desktop.downloadUpdate).mockResolvedValue(undefined);
   vi.mocked(desktop.analyserStatus).mockResolvedValue({
     available: { version: "v0.85.0", bytes: 96_946_015 },
     path: "/app/analyser/bin/ctrace",
@@ -477,6 +477,13 @@ it("uses the installed analyser and shows counters while the folder run is pendi
   await waitFor(() =>
     expect(desktop.analyseLocalFolder).toHaveBeenCalledWith("w1"),
   );
+  await user.click(await screen.findByText("Télécharger la mise à jour"));
+  const restart = await screen.findByRole("button", {
+    name: "Installer et redémarrer",
+  });
+  expect((restart as HTMLButtonElement).disabled).toBe(true);
+  await user.click(restart);
+  expect(desktop.installUpdate).not.toHaveBeenCalled();
   expect(desktop.installAnalyser).not.toHaveBeenCalled();
   expect(
     await screen.findByText(/Découverte des sources.*14 découverts/),
@@ -494,6 +501,7 @@ it("uses the installed analyser and shows counters while the folder run is pendi
   ).toBeDefined();
   await act(async () => finish());
   expect(screen.queryByText(/14 découverts/)).toBeNull();
+  expect((restart as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("keeps the launch dialog and stops the run when saving fails", async () => {

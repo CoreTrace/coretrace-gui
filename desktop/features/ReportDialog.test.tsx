@@ -113,7 +113,6 @@ it("keeps relative paths and retries local bookkeeping using the existing receip
 });
 
 it("shows the platform's refusal in place", async () => {
-  local.runId = "refused";
   vi.mocked(desktop.supportSend).mockRejectedValueOnce(
     new Error(
       "Vous avez atteint la limite de rapports. Réessayez dans 3 heures.",
@@ -122,7 +121,7 @@ it("shows the platform's refusal in place", async () => {
   render(
     <ReportDialog
       workspaceId="w1"
-      local={local}
+      local={{ ...local, runId: "refused" }}
       onClose={vi.fn()}
       onSent={vi.fn()}
     />,
