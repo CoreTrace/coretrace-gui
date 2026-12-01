@@ -447,7 +447,8 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   <span
                     className={w.id === workspace.id ? "current" : undefined}
                   >
-                    <FolderOpen size={14} /> {w.name}
+                    <FolderOpen size={14} />
+                    <span className="explorer-name">{w.name}</span>
                   </span>
                 </button>
                 {w.id === workspace.id && (
@@ -482,7 +483,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           ))}
         </aside>
         <section className="editor-area">
-          <div className="editor-toolbar">
+          <div className="editor-toolbar workspace-toolbar">
             <span title={workspace.path}>{workspace.name}</span>
             <button
               className="primary"

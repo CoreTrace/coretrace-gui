@@ -200,6 +200,7 @@ small,
   }
 }
 .app-shell {
+  --app-header-height: 62px;
   height: 100vh;
   display: grid;
   grid-template-columns: 242px minmax(0, 1fr);
@@ -207,7 +208,7 @@ small,
 }
 .sidebar {
   background: var(--sidebar);
-  padding: 24px 13px 12px;
+  padding: 0 13px 12px;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--line);
@@ -216,18 +217,15 @@ small,
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 8px 28px;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--app-header-height);
+  flex-shrink: 0;
+  margin-bottom: 18px;
+  padding: 0 2px 0 11px;
   font-size: 19px;
   font-weight: 600;
   letter-spacing: -0.5px;
-}
-.brand-icon {
-  width: 33px;
-  height: 37px;
-  display: grid;
-  place-items: center;
-  color: var(--accent);
 }
 .brand-caption {
   display: block;
@@ -237,7 +235,8 @@ small,
   margin-top: 3px;
 }
 .collapse-button {
-  margin-left: auto;
+  width: 36px;
+  height: 36px;
   color: var(--muted);
 }
 .new-analysis {
@@ -325,7 +324,7 @@ small,
   height: 100vh;
 }
 .topbar {
-  height: 62px;
+  height: var(--app-header-height);
   flex-shrink: 0;
   padding: 0 30px;
   display: flex;
@@ -916,6 +915,7 @@ summary {
   display: none;
 }
 .ide {
+  --workspace-header-height: 44px;
   display: grid;
   grid-template-columns: 235px minmax(0, 1fr);
   height: 100%;
@@ -933,16 +933,38 @@ summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px;
+  gap: 6px;
+  padding: 0 12px;
   color: var(--text-2);
   font-size: 12px;
   border-bottom: 1px solid var(--line);
-  height: 43px;
+  height: var(--workspace-header-height);
 }
-.explorer-heading > span {
-  display: flex;
-  gap: 8px;
+.explorer-toggle {
   min-width: 0;
+  gap: 6px;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.explorer-toggle:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.explorer-toggle > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+}
+.explorer-toggle > .current {
+  color: inherit;
+  font-weight: 600;
+}
+.explorer-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1014,6 +1036,10 @@ summary {
   font-size: 11px;
   gap: 10px;
   flex-shrink: 0;
+}
+.workspace-toolbar {
+  height: var(--workspace-header-height);
+  padding-block: 0;
 }
 .editor-toolbar > span {
   color: var(--muted);
@@ -1115,9 +1141,8 @@ dialog label {
   padding-right: 8px;
 }
 .sidebar-collapsed .brand {
-  padding: 0 0 20px;
-  flex-direction: column;
-  gap: 3px;
+  padding: 0;
+  justify-content: center;
 }
 .sidebar-collapsed .brand > span,
 .sidebar-collapsed .nav-label,
@@ -1125,9 +1150,6 @@ dialog label {
 .sidebar-collapsed .new-analysis > span,
 .sidebar-collapsed .profile > span:not(.avatar) {
   display: none;
-}
-.sidebar-collapsed .collapse-button {
-  margin: 0;
 }
 .sidebar-collapsed .new-analysis,
 .sidebar-collapsed nav button {
@@ -1200,11 +1222,8 @@ dialog label {
     padding: 20px 8px;
   }
   .brand {
-    padding: 0 0 20px;
-    justify-content: center;
+    display: none;
   }
-  .brand > span,
-  .collapse-button,
   .nav-label,
   .sidebar nav button > span,
   .new-analysis > span,
@@ -1399,13 +1418,6 @@ dialog label {
   border-top: 1px solid var(--line);
   padding-top: 4px;
 }
-.explorer-heading span {
-  color: var(--muted);
-}
-.explorer-heading span.current {
-  color: inherit;
-  font-weight: 600;
-}
 
 /* Work in progress has to be visible whether or not animations are allowed, so
    the banner is a band across the top rather than a small icon somewhere. */
@@ -1442,23 +1454,6 @@ dialog label {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   font-size: 12px;
-}
-
-/* The folder's name is the control that folds it away. */
-.explorer-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  padding: 2px 4px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  border-radius: 4px;
-}
-.explorer-toggle:hover {
-  background: var(--surface-2);
 }
 
 /* Scrollbars, everywhere. The platform default is a wide light bar that cuts
