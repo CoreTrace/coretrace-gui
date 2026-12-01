@@ -2,6 +2,7 @@ import { QuoteDecision } from "./components/QuoteDecision";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  ArrowLeft,
   ArrowUpRight,
   Building2,
   Code2,
@@ -39,6 +40,7 @@ import type {
   LocalRun,
   Document,
   FindingSource,
+  SourceExcerpt,
   Page,
   Repository,
   Workspace,
@@ -654,9 +656,87 @@ export default function App() {
   };
   const reportScroll = useRef(0);
   const mainContent = useRef<HTMLElement>(null);
-  const [findingReturn, setFindingReturn] = useState(false);
+  const [findingReturn, setFindingReturn] = useState<{
+    report: string;
+    line: number;
+  } | null>(null);
   const [restoreFindingFocus, setRestoreFindingFocus] = useState(0);
   const findRequest = useRef(0);
+  const readFindingSource = async (
+    path: string,
+    source: Exclude<FindingSource, { kind: "unknown" }>,
+  ) => {
+    const from = activeWorkspace.current;
+    const candidates =
+      source.kind === "workspace"
+        ? workspaces.filter((item) => item.path === source.workspace.path)
+        : [
+            ...workspaces.filter((item) => item.id === from),
+            ...workspaces.filter((item) => item.id !== from),
+          ];
+    let error: unknown;
+    for (const candidate of candidates) {
+      try {
+        const relative = workspaceRelativePath(path, candidate.path);
+        const document =
+          source.kind === "revision"
+            ? await desktop.verifyFindingSource(
+                candidate.id,
+                relative,
+                source.repository,
+                source.host,
+                source.commit,
+              )
+            : await desktop.read(candidate.id, relative);
+        return { workspace: candidate, relative, document };
+      } catch (e) {
+        error = e;
+      }
+    }
+    if (error && candidates.length === 1) throw error;
+    throw new Error(
+      source.kind === "revision"
+        ? `Ouvrez ${source.repository} au commit ${source.commit} pour afficher ce résultat.`
+        : `Ouvrez le dossier ${source.workspace.path} pour afficher ce résultat.`,
+    );
+  };
+  const previewFinding = async (
+    path: string,
+    line: number,
+    source: FindingSource,
+  ): Promise<SourceExcerpt> => {
+    if (source.kind === "unknown") {
+      throw new Error(
+        "Le rapport ne permet pas de vérifier le projet ou la révision de ce fichier.",
+      );
+    }
+    if (source.kind === "workspace" && source.historical) {
+      throw new Error(
+        "Ce rapport historique ne conserve pas le fichier tel qu’il était lors de l’analyse.",
+      );
+    }
+    const { workspace, relative, document } = await readFindingSource(
+      path,
+      source,
+    );
+    const lines = document.content.split(/\r?\n/);
+    if (!Number.isInteger(line) || line < 1 || line > lines.length) {
+      throw new Error(
+        "Le numéro de ligne est absent ou hors du fichier disponible.",
+      );
+    }
+    const firstLine = Math.max(1, line - 4);
+    return {
+      project: workspace.name,
+      path: relative,
+      line,
+      firstLine,
+      lines: lines
+        .slice(firstLine - 1, line + 4)
+        .map((text) => (text.length > 2000 ? text.slice(0, 2000) + "…" : text)),
+      revision: source.kind === "revision" ? source.commit : undefined,
+    };
+  };
   const openFinding = async (
     path: string,
     line: number,
@@ -689,57 +769,19 @@ export default function App() {
         )
           return;
       }
-      const resolvedSource = source;
-      const candidates =
-        resolvedSource.kind === "workspace"
-          ? workspaces.filter(
-              (item) => item.path === resolvedSource.workspace.path,
-            )
-          : [
-              ...workspaces.filter((item) => item.id === from),
-              ...workspaces.filter((item) => item.id !== from),
-            ];
-      let destination:
-        | { workspace: Workspace; relative: string; verified?: Document }
-        | undefined;
-      let error: unknown;
-      for (const candidate of candidates) {
-        try {
-          const relative = workspaceRelativePath(path, candidate.path);
-          let verified: Document | undefined;
-          if (resolvedSource.kind === "revision") {
-            verified = await desktop.verifyFindingSource(
-              candidate.id,
-              relative,
-              resolvedSource.repository,
-              resolvedSource.host,
-              resolvedSource.commit,
-            );
-          } else {
-            await desktop.read(candidate.id, relative);
-          }
-          destination = { workspace: candidate, relative, verified };
-          break;
-        } catch (e) {
-          error = e;
-        }
-      }
-      if (!destination) {
-        if (error && candidates.length === 1) throw error;
-        throw new Error(
-          resolvedSource.kind === "revision"
-            ? `Ouvrez ${resolvedSource.repository} au commit ${resolvedSource.commit} pour afficher ce résultat.`
-            : `Ouvrez le dossier ${resolvedSource.workspace.path} pour afficher ce résultat.`,
-        );
-      }
+      const {
+        workspace: target,
+        relative,
+        document,
+      } = await readFindingSource(path, source);
+      const verified = source.kind === "revision" ? document : undefined;
       if (request !== findRequest.current || activeWorkspace.current !== from)
         return;
-      const { workspace: target, relative, verified } = destination;
       if (from && from !== target.id && !(await canSwitch())) return;
       if (request !== findRequest.current || activeWorkspace.current !== from)
         return;
       if (
-        resolvedSource.kind === "revision" &&
+        source.kind === "revision" &&
         editorHandles.current.get(target.id)?.hasDrafts(relative)
       ) {
         throw new Error(
@@ -752,7 +794,15 @@ export default function App() {
         return;
       setWorkspace(target);
       activeWorkspace.current = target.id;
-      setFindingReturn(true);
+      setFindingReturn({
+        report:
+          selectedJob?.source?.repo_full_name ??
+          selectedJob?.label ??
+          (localActivity?.workspace.name
+            ? `Analyse locale ? ${localActivity.workspace.name}`
+            : "Rapport d?analyse"),
+        line,
+      });
       setPage("workspace");
     } catch (e) {
       if (request === findRequest.current) {
@@ -760,14 +810,15 @@ export default function App() {
       }
     }
   };
+  const restoreReportPosition = () => {
+    if (mainContent.current)
+      mainContent.current.scrollTop = reportScroll.current;
+  };
   const returnToReport = () => {
-    setFindingReturn(false);
+    setFindingReturn(null);
     setRestoreFindingFocus((value) => value + 1);
     setPage("analyses");
-    requestAnimationFrame(() => {
-      if (mainContent.current)
-        mainContent.current.scrollTop = reportScroll.current;
-    });
+    requestAnimationFrame(restoreReportPosition);
   };
   const selectJob = (job: Job | null) => {
     if (activeCloudScope.current !== cloudScope) return;
@@ -1043,6 +1094,8 @@ export default function App() {
               notify={setMessage}
               visible={page === "analyses"}
               restoreFocus={restoreFindingFocus}
+              restorePosition={restoreReportPosition}
+              previewFinding={previewFinding}
               openFinding={(path, line, source) =>
                 void openFinding(path, line, source)
               }
@@ -1098,11 +1151,22 @@ export default function App() {
               notify={setMessage}
             />
           )}
-          <div className="workspace-host" hidden={page !== "workspace"}>
+          <div
+            className={`workspace-host${findingReturn ? " workspace-with-return" : ""}`}
+            hidden={page !== "workspace"}
+          >
             {findingReturn && (
-              <button className="text-button" onClick={returnToReport}>
-                Revenir aux résultats
-              </button>
+              <nav className="source-navigation" aria-label="Retour au rapport">
+                <button className="text-button" onClick={returnToReport}>
+                  <ArrowLeft size={15} /> Revenir aux résultats
+                </button>
+                <span title={findingReturn.report}>{findingReturn.report}</span>
+                {findingReturn.line > 0 && (
+                  <span className="source-line-label">
+                    Ligne signalée {findingReturn.line}
+                  </span>
+                )}
+              </nav>
             )}
             {workspaces
               .filter(

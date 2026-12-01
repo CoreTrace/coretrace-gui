@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CloudRun } from "./CloudRun";
 import {
   ArrowLeft,
@@ -17,6 +17,7 @@ import type { CloudRunModel } from "../useCloudRun";
 import type {
   Finding,
   FindingSource,
+  SourceExcerpt,
   Job,
   LocalResult,
   LocalRun,
@@ -71,12 +72,23 @@ const MARK: Record<string, { letter: string; label: string }> = {
   info: { letter: "N", label: "Information" },
 };
 
+type SourcePreview =
+  | { kind: "loading" }
+  | { kind: "ready"; excerpt: SourceExcerpt }
+  | { kind: "unavailable"; reason: string };
+
+type FindingPreview = (
+  path: string,
+  line: number,
+  source: FindingSource,
+) => Promise<SourceExcerpt>;
 type FindingsView = {
   search: string;
   severity: string;
   tool: string;
   page: number;
   selected: string;
+  preview?: SourcePreview;
 };
 
 const defaultView = (): FindingsView => ({
@@ -103,19 +115,52 @@ function findingKey(finding: Finding): string {
 export function Findings({
   findings,
   open,
+  preview,
   loading = false,
   view,
   restoreFocus = 0,
+  restorePosition,
 }: {
   findings: Finding[];
   open: (path: string, line: number) => void;
+  preview?: (path: string, line: number) => Promise<SourceExcerpt>;
   /** Reports are fetched per run; placeholders stand in until they arrive. */
   loading?: boolean;
   view?: FindingsView;
   restoreFocus?: number;
+  restorePosition?: () => void;
 }) {
-  const [filters, setFilters] = useState(() => view ?? defaultView());
+  const [filters, setFilters] = useState(() =>
+    view
+      ? {
+          ...view,
+          preview: view.preview?.kind === "loading" ? undefined : view.preview,
+        }
+      : defaultView(),
+  );
   const { search, severity, tool, page, selected } = filters;
+  const filterRef = useRef(filters);
+  filterRef.current = filters;
+  const previewRequest = useRef(0);
+  useEffect(
+    () => () => {
+      previewRequest.current++;
+    },
+    [],
+  );
+  const selectionAnchor = useRef<{ element: HTMLElement; top: number } | null>(
+    null,
+  );
+  const lastList = useRef({ findings, selectedVisible: false });
+  useLayoutEffect(() => {
+    const anchor = selectionAnchor.current;
+    selectionAnchor.current = null;
+    const container = section.current?.closest(".main-content");
+    if (anchor && container && anchor.element.isConnected) {
+      container.scrollTop +=
+        anchor.element.getBoundingClientRect().top - anchor.top;
+    }
+  }, [selected]);
   const section = useRef<HTMLElement>(null);
   const restored = useRef(0);
   const tools = useMemo(
@@ -124,9 +169,31 @@ export function Findings({
     [findings],
   );
   const update = (patch: Partial<FindingsView>) => {
-    const next = { ...filters, ...patch };
+    const next = { ...filterRef.current, ...patch };
+    filterRef.current = next;
     if (view) Object.assign(view, next);
     setFilters(next);
+  };
+  const inspect = (finding: Finding, key: string) => {
+    if (!preview) {
+      update({ selected: key });
+      open(finding.path, finding.line);
+      return;
+    }
+    const request = ++previewRequest.current;
+    update({ selected: key, preview: { kind: "loading" } });
+    void preview(finding.path, finding.line).then(
+      (excerpt) => {
+        if (request === previewRequest.current)
+          update({ preview: { kind: "ready", excerpt } });
+      },
+      (error) => {
+        if (request === previewRequest.current)
+          update({
+            preview: { kind: "unavailable", reason: errorMessage(error) },
+          });
+      },
+    );
   };
   const query = search.trim().toLowerCase();
   const { groups, matchCount } = useMemo(() => {
@@ -162,6 +229,28 @@ export function Findings({
   const currentPage = Math.min(page, lastPage);
   const start = currentPage * FINDINGS_PER_PAGE;
   const end = Math.min(start + FINDINGS_PER_PAGE, matchCount);
+  useLayoutEffect(() => {
+    const selectedVisible = !!section.current?.querySelector(
+      '[data-selected="true"]',
+    );
+    const previous = lastList.current;
+    lastList.current = { findings, selectedVisible };
+    if (
+      previous.findings === findings ||
+      !previous.selectedVisible ||
+      selectedVisible
+    )
+      return;
+    for (const group of groups) {
+      const row = group.findings.findIndex(
+        (finding) => findingKey(finding) === selected,
+      );
+      if (row === -1) continue;
+      const selectedPage = Math.floor((group.start + row) / FINDINGS_PER_PAGE);
+      if (selectedPage !== currentPage) update({ page: selectedPage });
+      break;
+    }
+  }, [findings, groups, currentPage, selected]);
   useEffect(() => {
     if (!restoreFocus || restored.current === restoreFocus || !selected) return;
     const target = section.current?.querySelector<HTMLButtonElement>(
@@ -169,7 +258,8 @@ export function Findings({
     );
     if (target) {
       restored.current = restoreFocus;
-      target.focus();
+      target.focus({ preventScroll: true });
+      restorePosition?.();
       return;
     }
     for (const group of groups) {
@@ -181,7 +271,7 @@ export function Findings({
       if (selectedPage !== currentPage) update({ page: selectedPage });
       break;
     }
-  }, [groups, currentPage, restoreFocus, selected]);
+  }, [groups, currentPage, restoreFocus, restorePosition, selected]);
   const filtered = !!(query || severity || tool);
   return (
     <section ref={section}>
@@ -239,20 +329,22 @@ export function Findings({
           </button>
         )}
       </div>
-      {loading &&
-        [0, 1, 2].map((i) => (
-          <article
-            className="finding placeholder"
-            key={`placeholder-${i}`}
-            aria-hidden="true"
-          >
-            <div className="inline">
-              <span className="mark skeleton" />
-              <span className="skeleton line short" />
-            </div>
-            <p className="skeleton line" />
-          </article>
-        ))}
+      {loading && !findings.length && (
+        <div className="findings-loading">
+          <p role="status" className="muted small">
+            Chargement des résultats des outils…
+          </p>
+          {[0, 1, 2].map((i) => (
+            <article className="finding placeholder" key={i} aria-hidden="true">
+              <div className="inline">
+                <span className="mark skeleton" />
+                <span className="skeleton line short" />
+              </div>
+              <p className="skeleton line" />
+            </article>
+          ))}
+        </div>
+      )}
       {lastPage > 0 && (
         <nav
           className="findings-pagination inline"
@@ -292,6 +384,10 @@ export function Findings({
             </h3>
             {group.slice(first, last).map((f, i) => {
               const key = findingKey(f);
+              const excerpt =
+                filters.preview?.kind === "ready"
+                  ? filters.preview.excerpt
+                  : undefined;
               return (
                 <article
                   className={`finding ${f.level}`}
@@ -311,10 +407,21 @@ export function Findings({
                         className="text-button location"
                         data-selected={selected === key}
                         aria-current={selected === key ? "true" : undefined}
-                        title="Ouvrir dans l’éditeur"
-                        onClick={() => {
-                          update({ selected: key });
-                          open(f.path, f.line);
+                        aria-expanded={preview ? selected === key : undefined}
+                        title={
+                          preview
+                            ? "Afficher la source dans le rapport"
+                            : "Ouvrir dans l’éditeur"
+                        }
+                        onClick={(event) => {
+                          if (selected !== key) {
+                            selectionAnchor.current = {
+                              element: event.currentTarget,
+                              top: event.currentTarget.getBoundingClientRect()
+                                .top,
+                            };
+                          }
+                          inspect(f, key);
                         }}
                       >
                         <FileCode2 size={13} />
@@ -329,13 +436,77 @@ export function Findings({
                     {f.origin && <span className="badge">{f.origin}</span>}
                   </div>
                   <p>{f.message}</p>
+                  {preview && selected === key && filters.preview && (
+                    <section
+                      className="finding-source"
+                      aria-label={`Source de ${f.path}`}
+                    >
+                      {filters.preview.kind === "loading" ? (
+                        <p role="status">Vérification de la source…</p>
+                      ) : filters.preview.kind === "unavailable" ? (
+                        <p role="status">
+                          Extrait indisponible. {filters.preview.reason}
+                        </p>
+                      ) : (
+                        excerpt && (
+                          <>
+                            <p className="finding-source-label">
+                              {excerpt.project} ·{" "}
+                              {excerpt.revision
+                                ? `Commit ${excerpt.revision.slice(0, 12)}`
+                                : "Fichier actuel du projet"}
+                            </p>
+                            <pre
+                              aria-label={`Extrait, ligne signalée ${excerpt.line}`}
+                              tabIndex={0}
+                            >
+                              {excerpt.lines.map((text, index) => {
+                                const line = excerpt.firstLine + index;
+                                const highlighted = line === f.line;
+                                return (
+                                  <span
+                                    key={line}
+                                    className={
+                                      highlighted
+                                        ? "source-excerpt-line highlighted"
+                                        : "source-excerpt-line"
+                                    }
+                                  >
+                                    <span
+                                      className="source-gutter"
+                                      aria-label={
+                                        highlighted
+                                          ? `Ligne ${line} signalée`
+                                          : undefined
+                                      }
+                                    >
+                                      {line}
+                                    </span>
+                                    <code>{text || " "}</code>
+                                  </span>
+                                );
+                              })}
+                            </pre>
+                          </>
+                        )
+                      )}
+                      {filters.preview.kind !== "loading" && (
+                        <button
+                          className="text-button"
+                          onClick={() => open(f.path, f.line)}
+                        >
+                          Ouvrir dans l’éditeur
+                        </button>
+                      )}
+                    </section>
+                  )}
                 </article>
               );
             })}
           </div>
         );
       })}
-      {!loading && !matchCount && (
+      {(!loading || findings.length > 0) && !matchCount && (
         <p className="muted">
           {findings.length
             ? "Aucun résultat ne correspond au filtre."
@@ -352,10 +523,12 @@ function JobDetail({
   uploadedSource,
   view,
   restoreFocus,
+  restorePosition,
   cloud,
   close,
   notify,
   open,
+  preview,
   rerun,
 }: {
   initial: Job;
@@ -363,10 +536,12 @@ function JobDetail({
   uploadedSource?: Workspace;
   view: FindingsView;
   restoreFocus: number;
+  restorePosition?: () => void;
   cloud: CloudModel;
   close: () => void;
   notify: (message: string) => void;
   open: (path: string, line: number, source: FindingSource) => void;
+  preview?: FindingPreview;
   rerun: (repo: Repository, ref: string) => void;
 }) {
   const [job, setJob] = useState(initial);
@@ -469,11 +644,12 @@ function JobDetail({
   const validReports = job.runs.filter(
     (run) => reports[run.id]?.kind === "valid",
   ).length;
-  const pendingReports =
-    finished &&
-    job.runs.some(
-      (run) => !reports[run.id] || reports[run.id].kind === "loading",
-    );
+  const pendingCount = finished
+    ? job.runs.filter(
+        (run) => !reports[run.id] || reports[run.id].kind === "loading",
+      ).length
+    : 0;
+  const pendingReports = pendingCount > 0;
   const source: FindingSource =
     job.source?.kind === "scm" &&
     job.source.repo_full_name &&
@@ -585,15 +761,20 @@ function JobDetail({
       {finished && job.runs.length > 0 && (
         <p className="muted small" role="status">
           {validReports} / {job.runs.length} rapports d’outils valides
+          {pendingReports && ` · En attente : ${pendingCount}`}
         </p>
       )}
       {(validReports > 0 || pendingReports) && (
         <Findings
           findings={findings}
           open={(path, line) => open(path, line, source)}
+          preview={
+            preview ? (path, line) => preview(path, line, source) : undefined
+          }
           loading={pendingReports}
           view={view}
           restoreFocus={restoreFocus}
+          restorePosition={restorePosition}
         />
       )}
       {finished &&
@@ -649,9 +830,11 @@ export function Analyses({
   clearDraft,
   notify,
   openFinding,
+  previewFinding,
   uploadedSource,
   visible = true,
   restoreFocus = 0,
+  restorePosition,
   local,
   localRunning,
   launchBusy,
@@ -681,9 +864,11 @@ export function Analyses({
   clearDraft: () => void;
   notify: (message: string) => void;
   openFinding: (path: string, line: number, source: FindingSource) => void;
+  previewFinding?: FindingPreview;
   uploadedSource?: Workspace;
   visible?: boolean;
   restoreFocus?: number;
+  restorePosition?: () => void;
   local: LocalResult | null;
   localRunning: boolean;
   launchBusy?: boolean;
@@ -794,6 +979,13 @@ export function Analyses({
   const localReport = parsedLocal?.runId === localId ? parsedLocal : null;
   const reportInArtifacts =
     !!local?.artifactsAvailable && (local.coverage?.valid ?? 0) > 0;
+  const localSource: FindingSource = activity
+    ? {
+        kind: "workspace",
+        workspace: activity.workspace,
+        historical: !!local?.historical,
+      }
+    : { kind: "unknown" };
   const loadingHistoryReport =
     !!local?.historical?.reportAvailable &&
     !local.report &&
@@ -867,11 +1059,13 @@ export function Analyses({
           cache={cache}
           view={viewFor(`${reportScope}/${selected.id}`)}
           restoreFocus={restoreFocus}
+          restorePosition={restorePosition}
           uploadedSource={uploadedSource}
           cloud={cloud}
           close={() => select(null)}
           notify={notify}
           open={openFinding}
+          preview={previewFinding}
           rerun={prepareRerun}
         />
       ) : (
@@ -1143,20 +1337,14 @@ export function Analyses({
                   key={local.runId}
                   view={viewFor(`local/${local.runId}`)}
                   restoreFocus={restoreFocus}
+                  restorePosition={restorePosition}
                   findings={localReport?.findings ?? []}
                   loading={!localReport}
-                  open={(path, line) =>
-                    openFinding(
-                      path,
-                      line,
-                      activity
-                        ? {
-                            kind: "workspace",
-                            workspace: activity.workspace,
-                            historical: !!local.historical,
-                          }
-                        : { kind: "unknown" },
-                    )
+                  open={(path, line) => openFinding(path, line, localSource)}
+                  preview={
+                    previewFinding
+                      ? (path, line) => previewFinding(path, line, localSource)
+                      : undefined
                   }
                 />
               ) : (

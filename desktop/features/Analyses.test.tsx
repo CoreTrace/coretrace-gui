@@ -321,8 +321,12 @@ it("shows a fast report while a slow one is pending and retries only the failed 
   const slow = new Promise((resolve) => {
     finishSlow = resolve;
   });
+  let finishFast!: (value: { kind: "available"; text: string }) => void;
+  const fast = new Promise((resolve) => {
+    finishFast = resolve;
+  });
   const result = {
-    kind: "available",
+    kind: "available" as const,
     text: JSON.stringify({
       findings: [
         {
@@ -336,7 +340,7 @@ it("shows a fast report while a slow one is pending and retries only the failed 
   };
   const report = vi
     .fn()
-    .mockResolvedValueOnce(result)
+    .mockReturnValueOnce(fast)
     .mockReturnValueOnce(slow)
     .mockResolvedValueOnce({ kind: "available", text: '{"runs":[]}' });
   (desktop as unknown as { report: unknown }).report = report;
@@ -369,8 +373,16 @@ it("shows a fast report while a slow one is pending and retries only the failed 
   await waitFor(() =>
     expect(report).toHaveBeenCalledWith("alpha", "job-1", "run-1"),
   );
+  expect(
+    await screen.findByText(/Chargement des résultats des outils/),
+  ).toBeDefined();
+  expect(document.querySelectorAll(".finding.placeholder")).toHaveLength(3);
+  finishFast(result);
   await screen.findByText("Uninitialized variable: name");
-  expect(screen.getByText("1 / 2 rapports d’outils valides")).toBeDefined();
+  expect(
+    screen.getByText(/1 \/ 2 rapports d’outils valides .*En attente/),
+  ).toBeDefined();
+  expect(document.querySelectorAll(".finding.placeholder")).toHaveLength(0);
   finishSlow({ kind: "unavailable", reason: "Rapport introuvable" });
   await userEvent.click(
     await screen.findByRole("button", { name: "Réessayer cppcheck" }),
@@ -583,4 +595,77 @@ it("distinguishes filtered-empty cloud history and recovers when clearing filter
   ).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Effacer les filtres" }));
   expect(screen.getByRole("button", { name: /library/ })).toBeDefined();
+});
+
+it("shows and centers the requested excerpt while preserving filters and offering the editor", async () => {
+  const findings = [1, 2].map((line) => ({
+    id: String(line),
+    rule: "r",
+    path: "src.c",
+    line,
+    level: "warning",
+    message: "interesting finding",
+  }));
+  const preview = vi.fn(async (_path: string, line: number) => ({
+    project: "project",
+    path: "src.c",
+    line,
+    firstLine: 1,
+    lines: ["first", "second"],
+  }));
+  const open = vi.fn();
+  const user = userEvent.setup();
+  render(<Findings findings={findings} open={open} preview={preview} />);
+  await user.type(
+    screen.getByRole("textbox", { name: "Filtrer les résultats" }),
+    "interesting",
+  );
+  const second = screen.getByRole("button", { name: "src.c:2" });
+  second.focus();
+  await user.keyboard("{Enter}");
+  const source = await screen.findByRole("region", { name: "Source de src.c" });
+  expect(
+    within(source).getByLabelText("Ligne 2 signalée").parentElement
+      ?.textContent,
+  ).toBe("2second");
+  expect(document.activeElement).toBe(second);
+  expect(open).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "src.c:1" }));
+  expect(screen.queryByLabelText("Ligne 2 signalée")).toBeNull();
+  expect(await screen.findByLabelText("Ligne 1 signalée")).toBeDefined();
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: "Filtrer les résultats",
+      }) as HTMLInputElement
+    ).value,
+  ).toBe("interesting");
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir dans l’éditeur" }),
+  );
+  expect(open).toHaveBeenCalledWith("src.c", 1);
+});
+
+it("explains an unavailable excerpt without leaking another finding's source", async () => {
+  const preview = vi.fn().mockRejectedValue(new Error("Le commit diffère."));
+  render(
+    <Findings
+      findings={[
+        {
+          rule: "r",
+          message: "message",
+          path: "src.c",
+          line: 2,
+          level: "warning",
+        },
+      ]}
+      open={vi.fn()}
+      preview={preview}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "src.c:2" }));
+  expect(
+    await screen.findByText(/Extrait indisponible.*Le commit/),
+  ).toBeDefined();
+  expect(document.querySelector("pre")).toBeNull();
 });

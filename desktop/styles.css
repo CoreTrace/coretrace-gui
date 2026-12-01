@@ -930,6 +930,30 @@ summary {
 .workspace-host[hidden] {
   display: none;
 }
+.workspace-with-return:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+.workspace-with-return > .workspace-host {
+  height: auto;
+  flex: 1;
+}
+.source-navigation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  min-width: 0;
+}
+.source-navigation > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 12px;
+}
 .ide {
   --workspace-header-height: 44px;
   display: grid;
@@ -1449,6 +1473,58 @@ dialog label {
    "no findings", which is a different and wrong answer. */
 .finding.placeholder {
   pointer-events: none;
+}
+.finding-source {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.finding-source-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.finding-source pre {
+  padding: 4px 0;
+  overflow: auto;
+  white-space: pre;
+}
+.finding-source pre:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.source-excerpt-line {
+  display: flex;
+  min-width: max-content;
+  line-height: 1.55;
+}
+.source-excerpt-line.highlighted {
+  background: #472525;
+  box-shadow: inset 3px 0 var(--accent);
+}
+.source-gutter {
+  min-width: 4ch;
+  margin-right: 1ch;
+  padding-left: 1ch;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+.source-excerpt-line code {
+  padding-right: 1ch;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .findings-loading .skeleton {
+    animation: findings-pulse 1.5s ease-in-out infinite alternate;
+  }
+}
+@keyframes findings-pulse {
+  from {
+    opacity: 0.5;
+  }
+  to {
+    opacity: 1;
+  }
 }
 .skeleton {
   background: var(--surface-2);

@@ -19,6 +19,15 @@ export interface FileEntry {
   path: string;
   directory: boolean;
 }
+export interface SourceExcerpt {
+  project: string;
+  path: string;
+  line: number;
+  firstLine: number;
+  lines: string[];
+  revision?: string;
+}
+
 export interface Document {
   content: string;
   revision: string;
