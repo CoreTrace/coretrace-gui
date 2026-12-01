@@ -24,7 +24,7 @@ import { desktop, errorMessage, native, type AnalyserStatus } from "./bridge";
 import { invalidateCoverage } from "./components/ToolCoverage";
 import { DesktopUpdate } from "./components/DesktopUpdate";
 import { Dialog, useConfirm } from "./components/Dialog";
-import { prepareCoverage } from "./components/ToolCoverage";
+import { describeToolIssue, prepareCoverage } from "./components/ToolCoverage";
 import { isLocalSource } from "./launch";
 import {
   AnalysisLaunch,
@@ -629,7 +629,9 @@ export default function App() {
         }
       }
       if (mode === "local" && localAnalyser) {
-        await prepareCoverage(localAnalyser);
+        await prepareCoverage(localAnalyser).catch((error) => {
+          throw new Error(describeToolIssue(error));
+        });
       }
       await editorHandles.current.get(target.id)?.saveDrafts(path);
       setSelectedJob(null);

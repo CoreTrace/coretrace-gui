@@ -69,7 +69,8 @@ production credentials are embedded in the preview.
   Readiness checks follow the selected tools and their configured executable
   paths. The bundled configuration selects the built-in stack analyser.
   Desktop can prepare and update flawfinder in its private directory using a
-  verified PyPI wheel and the machine’s Python 3 `venv` and `pip` support.
+  verified PyPI wheel, ctrace v0.85.0 or newer, and the machine’s Python 3
+  `venv` and `pip` support.
   Its working launcher survives an offline or failed update. Cppcheck’s
   Windows MSI and system packages, TscanCode, and IKOS with its matching LLVM
   need a user-managed installation. Settings shows the recovery action for

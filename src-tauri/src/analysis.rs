@@ -621,7 +621,8 @@ pub async fn analyse_local(
             result = overrides.validate(&executable, options.config.as_deref()) => result?,
         };
     }
-    options.managed_bin = crate::tools::managed_bin(&app).await;
+    options.managed_bin =
+        crate::tools::managed_bin(&app, &executable, options.config.as_deref()).await;
     let started_at = crate::settings::now_unix();
     let mut view = run_analysis(&executable, &root, &input, &options, receiver).await?;
     let history = view.as_history(started_at, path, 1);
@@ -978,7 +979,8 @@ pub async fn analyse_local_folder(
             return Err("Analysis was stopped".into());
         }
     }
-    options.managed_bin = crate::tools::managed_bin(&app).await;
+    options.managed_bin =
+        crate::tools::managed_bin(&app, &executable, options.config.as_deref()).await;
     let started_at = crate::settings::now_unix();
     let run_id = uuid::Uuid::new_v4().to_string();
     let artifacts = artifact_root(&app)?.join(&run_id);

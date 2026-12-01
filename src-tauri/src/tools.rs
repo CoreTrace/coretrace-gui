@@ -1,10 +1,11 @@
 use crate::analysis::{active_config, AnalysisState};
+use crate::local_tool_config::{read_config, selected_tools};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -18,11 +19,83 @@ const PYPI: &str = "https://pypi.org/pypi/flawfinder/json";
 pub struct Toolchain(Mutex<()>);
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToolStatus {
     name: String,
     found: bool,
     version: Option<String>,
-    action: Option<String>,
+    origin: Option<ToolOrigin>,
+    action: Option<&'static str>,
+    setup_issue: Option<ToolIssue>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ToolOrigin {
+    Ctrace,
+    Distribution,
+    Configured,
+}
+
+enum ToolReady {
+    Version(String),
+    Origin(ToolOrigin),
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum IssueKind {
+    Configuration,
+    ConfigurationSize,
+    Lookup,
+    Metadata,
+    Unsupported,
+    Download,
+    Integrity,
+    PythonMissing,
+    Environment,
+    Launch,
+    Version,
+    Storage,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ToolIssue {
+    kind: IssueKind,
+    detail: Option<String>,
+}
+
+impl ToolIssue {
+    fn new(kind: IssueKind) -> Self {
+        Self { kind, detail: None }
+    }
+
+    fn with_detail(kind: IssueKind, detail: impl ToString) -> Self {
+        Self {
+            kind,
+            detail: Some(detail.to_string()),
+        }
+    }
+
+    fn configuration(error: String) -> Self {
+        if error == "La configuration des outils dépasse 1 Mio." {
+            return Self::new(IssueKind::ConfigurationSize);
+        }
+        const PREFIXES: &[&str] = &[
+            "Configuration des outils : ",
+            "Configuration locale invalide : ",
+        ];
+        if let Some(detail) = PREFIXES
+            .iter()
+            .find_map(|prefix| error.strip_prefix(*prefix))
+        {
+            return Self::with_detail(IssueKind::Configuration, detail);
+        }
+        if error == "Configuration locale invalide." {
+            return Self::new(IssueKind::Configuration);
+        }
+        Self::with_detail(IssueKind::Configuration, error)
+    }
 }
 
 fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -33,36 +106,24 @@ fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .join("tools/flawfinder"))
 }
 
-fn read_config(path: &Path) -> Result<Value, String> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(1024 * 1024 + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("Configuration des outils : {error}"))?;
-    if bytes.len() > 1024 * 1024 {
-        return Err("La configuration des outils dépasse 1 Mio.".into());
-    }
-    serde_json::from_slice(&bytes).map_err(|error| format!("Configuration des outils : {error}"))
-}
-
-fn required_tools(config: Option<&Value>, recent_ctrace: bool) -> Vec<String> {
+fn required_tools(config: Option<&Value>, recent_ctrace: bool) -> Result<Vec<String>, ToolIssue> {
+    let selection = selected_tools(config).map_err(ToolIssue::configuration)?;
     let mut names = Vec::new();
-    if config.is_none_or(|config| config["analysis"]["static"].as_bool() == Some(true)) {
+    if selection.static_analysis {
         names.extend(EXTERNAL.iter().copied().chain(["ctrace_stack_analyzer"]));
         if recent_ctrace {
             names.push("coretrace-concurrency-analyzer");
         }
     }
-    if config.is_some_and(|config| config["analysis"]["dynamic"].as_bool() == Some(true)) {
+    if selection.dynamic_analysis {
         names.push("coretrace-runtime-analyzer");
     }
-    if let Some(selected) = config.and_then(|config| config["analysis"]["invoke"].as_array()) {
-        for name in selected.iter().filter_map(Value::as_str) {
-            if !names.contains(&name) {
-                names.push(name);
-            }
+    for name in selection.names {
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
-    names.into_iter().map(str::to_owned).collect()
+    Ok(names.into_iter().map(str::to_owned).collect())
 }
 
 fn recovery(name: &str) -> &'static str {
@@ -106,7 +167,7 @@ async fn run_command(
     command.creation_flags(0x08000000);
     let output = tokio::time::timeout(timeout, command.output())
         .await
-        .map_err(|_| "L’outil n’a pas répondu.".to_string())?
+        .map_err(|_| format!("timeout ({} s)", timeout.as_secs()))?
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr)
@@ -206,11 +267,36 @@ fn installed(root: &Path) -> Option<Managed> {
         .then_some(state)
 }
 
-pub async fn managed_bin(app: &tauri::AppHandle) -> Option<PathBuf> {
+pub async fn managed_bin(
+    app: &tauri::AppHandle,
+    executable: &Path,
+    config: Option<&Path>,
+) -> Option<PathBuf> {
     let root = data_dir(app).ok()?;
     let runtime = root.join(installed(&root)?.directory);
+    let config = config.map(read_config).transpose().ok()?;
+    let selection = selected_tools(config.as_ref()).ok()?;
+    if (!selection.static_analysis && !selection.names.contains(&"flawfinder"))
+        || explicit_tool(config.as_ref(), "flawfinder").is_some()
+        || !supports_portable_companions(version(executable.as_os_str()).await.as_deref())
+    {
+        return None;
+    }
     version(private_launcher(&runtime).as_os_str()).await?;
     Some(runtime.join("launcher"))
+}
+
+fn explicit_tool<'a>(config: Option<&'a Value>, name: &str) -> Option<&'a str> {
+    config
+        .and_then(|config| config["tools"][name]["path"].as_str())
+        .filter(|value| !value.is_empty())
+}
+
+fn supports_portable_companions(reported: Option<&str>) -> bool {
+    reported
+        .and_then(|reported| reported.strip_prefix("ctrace v"))
+        .and_then(|reported| valid_version(reported.split('-').next()?))
+        .is_some_and(|version| version >= (0, 85, 0))
 }
 
 #[derive(Deserialize)]
@@ -238,10 +324,10 @@ struct Hashes {
     sha256: String,
 }
 
-fn select_wheel(index: Index) -> Result<(String, Wheel), String> {
+fn select_wheel(index: Index) -> Result<(String, Wheel), ToolIssue> {
     let version = index.info.version;
     if valid_version(&version).is_none() {
-        return Err("Version flawfinder non prise en charge.".into());
+        return Err(ToolIssue::with_detail(IssueKind::Version, version));
     }
     for wheel in index.urls {
         let valid_name = ["py2.py3", "py3"]
@@ -268,61 +354,74 @@ fn select_wheel(index: Index) -> Result<(String, Wheel), String> {
             return Ok((version, wheel));
         }
     }
-    Err("Aucun paquet Python portable vérifié pour flawfinder.".into())
+    Err(ToolIssue::new(IssueKind::Unsupported))
 }
 
 async fn wheel_metadata(
     client: &reqwest::Client,
     index_url: &str,
-) -> Result<(String, Wheel), String> {
+) -> Result<(String, Wheel), ToolIssue> {
     let mut response = client
         .get(index_url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ToolIssue::with_detail(IssueKind::Lookup, error))?;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| ToolIssue::with_detail(IssueKind::Lookup, error))?
+    {
         if bytes.len() + chunk.len() > 1024 * 1024 {
-            return Err("La liste des paquets flawfinder est trop volumineuse.".into());
+            return Err(ToolIssue::new(IssueKind::Metadata));
         }
         bytes.extend_from_slice(&chunk);
     }
-    select_wheel(serde_json::from_slice(&bytes).map_err(|error| error.to_string())?)
+    select_wheel(
+        serde_json::from_slice(&bytes)
+            .map_err(|error| ToolIssue::with_detail(IssueKind::Metadata, error))?,
+    )
 }
 
 async fn download_wheel(
     client: &reqwest::Client,
     wheel: &Wheel,
     output: &Path,
-) -> Result<(), String> {
+) -> Result<(), ToolIssue> {
     let mut response = client
         .get(&wheel.url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ToolIssue::with_detail(IssueKind::Download, error))?;
     let mut file = tokio::fs::File::create(output)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ToolIssue::with_detail(IssueKind::Storage, error))?;
     let mut length = 0u64;
     let mut hash = Sha256::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| ToolIssue::with_detail(IssueKind::Download, error))?
+    {
         length += chunk.len() as u64;
         if length > wheel.size {
-            return Err("Taille du paquet flawfinder incorrecte.".into());
+            return Err(ToolIssue::new(IssueKind::Integrity));
         }
         hash.update(&chunk);
         file.write_all(&chunk)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| ToolIssue::with_detail(IssueKind::Storage, error))?;
     }
     if length != wheel.size
         || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&wheel.digests.sha256)
     {
-        return Err("Le paquet flawfinder a échoué à la vérification SHA-256.".into());
+        return Err(ToolIssue::new(IssueKind::Integrity));
     }
-    file.flush().await.map_err(|error| error.to_string())
+    file.flush()
+        .await
+        .map_err(|error| ToolIssue::with_detail(IssueKind::Storage, error))
 }
 
 async fn provision(
@@ -330,19 +429,20 @@ async fn provision(
     client: &reqwest::Client,
     release: &str,
     wheel: &Wheel,
-) -> Result<String, String> {
+) -> Result<String, ToolIssue> {
     let python = OsStr::new(if cfg!(windows) { "python" } else { "python3" });
     let configured = version(python)
         .await
         .filter(|version| version.starts_with("Python 3."));
     if configured.is_none() {
-        return Err("Python 3 est introuvable.".into());
+        return Err(ToolIssue::new(IssueKind::PythonMissing));
     }
-    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let storage = |error: std::io::Error| ToolIssue::with_detail(IssueKind::Storage, error);
+    std::fs::create_dir_all(root).map_err(storage)?;
     let staging = tempfile::Builder::new()
         .prefix("runtime-")
         .tempdir_in(root)
-        .map_err(|error| error.to_string())?;
+        .map_err(storage)?;
     let runtime = staging.path();
     let archive = runtime.join(&wheel.filename);
     download_wheel(client, wheel, &archive).await?;
@@ -352,7 +452,8 @@ async fn provision(
         &[arg("-m"), arg("venv"), runtime.as_os_str()],
         Duration::from_secs(90),
     )
-    .await?;
+    .await
+    .map_err(|error| ToolIssue::with_detail(IssueKind::Environment, error))?;
     let isolated = private_bin(runtime).join(if cfg!(windows) {
         "python.exe"
     } else {
@@ -371,16 +472,16 @@ async fn provision(
         ],
         Duration::from_secs(90),
     )
-    .await?;
+    .await
+    .map_err(|error| ToolIssue::with_detail(IssueKind::Environment, error))?;
     let launcher = private_launcher(runtime);
-    std::fs::create_dir(runtime.join("launcher")).map_err(|error| error.to_string())?;
-    std::fs::copy(private_bin(runtime).join(launcher_name()), &launcher)
-        .map_err(|error| error.to_string())?;
+    std::fs::create_dir(runtime.join("launcher")).map_err(storage)?;
+    std::fs::copy(private_bin(runtime).join(launcher_name()), &launcher).map_err(storage)?;
     let actual = version(launcher.as_os_str())
         .await
-        .ok_or("Le programme flawfinder installé ne démarre pas.")?;
+        .ok_or_else(|| ToolIssue::new(IssueKind::Launch))?;
     if !actual.split_whitespace().any(|part| part == release) {
-        return Err("La version flawfinder installée ne correspond pas au paquet demandé.".into());
+        return Err(ToolIssue::with_detail(IssueKind::Version, actual));
     }
     let _ = std::fs::remove_file(archive);
     let record = Managed {
@@ -388,29 +489,27 @@ async fn provision(
         directory: runtime
             .file_name()
             .and_then(OsStr::to_str)
-            .ok_or("Chemin flawfinder invalide.")?
+            .ok_or_else(|| ToolIssue::new(IssueKind::Storage))?
             .into(),
     };
-    let mut manifest = tempfile::NamedTempFile::new_in(root).map_err(|error| error.to_string())?;
-    serde_json::to_writer(&mut manifest, &record).map_err(|error| error.to_string())?;
-    manifest
-        .as_file_mut()
-        .flush()
-        .map_err(|error| error.to_string())?;
+    let mut manifest = tempfile::NamedTempFile::new_in(root).map_err(storage)?;
+    serde_json::to_writer(&mut manifest, &record)
+        .map_err(|error| ToolIssue::with_detail(IssueKind::Storage, error))?;
+    manifest.as_file_mut().flush().map_err(storage)?;
     manifest
         .persist(root.join("current.json"))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ToolIssue::with_detail(IssueKind::Storage, error))?;
     // Venv launchers embed their absolute path, so keep the verified generation in place.
     let _ = staging.keep();
     Ok(actual)
 }
 
-async fn prepare_flawfinder(root: &Path) -> Result<String, String> {
+async fn prepare_flawfinder(root: &Path) -> Result<String, ToolIssue> {
     let client = reqwest::Client::builder()
         .https_only(true)
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ToolIssue::with_detail(IssueKind::Lookup, error))?;
     prepare_flawfinder_from(root, &client, PYPI).await
 }
 
@@ -418,7 +517,7 @@ async fn prepare_flawfinder_from(
     root: &Path,
     client: &reqwest::Client,
     index_url: &str,
-) -> Result<String, String> {
+) -> Result<String, ToolIssue> {
     let working = if let Some(current) = installed(root) {
         version(private_launcher(&root.join(current.directory)).as_os_str())
             .await
@@ -444,26 +543,23 @@ pub async fn probe_tools(
     app: tauri::AppHandle,
     analysis: tauri::State<'_, AnalysisState>,
     toolchain: tauri::State<'_, Toolchain>,
-) -> Result<Vec<ToolStatus>, String> {
-    let (executable, path) = active_config(&analysis)?;
-    let config = path.as_deref().map(read_config).transpose()?;
-    let root = data_dir(&app)?;
+) -> Result<Vec<ToolStatus>, ToolIssue> {
+    let (executable, path) = active_config(&analysis).map_err(ToolIssue::configuration)?;
+    let config = path
+        .as_deref()
+        .map(read_config)
+        .transpose()
+        .map_err(ToolIssue::configuration)?;
+    let root = data_dir(&app).map_err(|error| ToolIssue::with_detail(IssueKind::Storage, error))?;
     let _provisioning = toolchain.0.lock().await;
     let ctrace_version = match &executable {
         Some(path) => version(path.as_os_str()).await,
         None => None,
     };
-    let recent_ctrace = ctrace_version
-        .as_deref()
-        .and_then(|reported| reported.strip_prefix("ctrace v"))
-        .and_then(|reported| valid_version(reported.split('-').next()?))
-        .is_some_and(|version| version >= (0, 85, 0));
+    let recent_ctrace = supports_portable_companions(ctrace_version.as_deref());
     let mut result = Vec::new();
-    for name in required_tools(config.as_ref(), recent_ctrace) {
-        let configured = config
-            .as_ref()
-            .and_then(|config| config["tools"][&name]["path"].as_str())
-            .filter(|value| !value.is_empty());
+    for name in required_tools(config.as_ref(), recent_ctrace)? {
+        let configured = explicit_tool(config.as_ref(), &name);
         let command = configured
             .map(|value| {
                 let tool = PathBuf::from(value);
@@ -477,18 +573,18 @@ pub async fn probe_tools(
                 tool
             })
             .unwrap_or_else(|| PathBuf::from(&name));
-        let mut detail = None;
-        let tool_version = if name == "ctrace_stack_analyzer" {
-            executable
-                .as_ref()
-                .filter(|path| path.is_file())
-                .map(|_| "Inclus avec ctrace".into())
+        let mut setup_issue = None;
+        let ready = if name == "ctrace_stack_analyzer" {
+            ctrace_version
+                .as_deref()
+                .is_some_and(|version| version.starts_with("ctrace "))
+                .then_some(ToolReady::Origin(ToolOrigin::Ctrace))
         } else if name == "coretrace-concurrency-analyzer" {
-            recent_ctrace.then(|| "Inclus avec ctrace".into())
-        } else if let Some(_path) = configured {
+            recent_ctrace.then_some(ToolReady::Origin(ToolOrigin::Ctrace))
+        } else if configured.is_some() {
             // Merely opening a project configuration must not run a program
             // named by that configuration. ctrace invokes it during analysis.
-            configured_program(&command).then(|| "Chemin configuré".into())
+            configured_program(&command).then_some(ToolReady::Origin(ToolOrigin::Configured))
         } else if name == "coretrace-runtime-analyzer" {
             executable
                 .as_deref()
@@ -503,10 +599,10 @@ pub async fn probe_tools(
                         })
                         .is_file()
                 })
-                .map(|_| "Inclus dans la distribution".into())
+                .map(|_| ToolReady::Origin(ToolOrigin::Distribution))
         } else if name == "coretrace-python-analyzer" {
             None
-        } else if name == "flawfinder" && executable.is_some() {
+        } else if name == "flawfinder" && recent_ctrace {
             let existing = if installed(&root).is_none() {
                 version(command.as_os_str()).await.filter(|reported| {
                     reported
@@ -522,24 +618,41 @@ pub async fn probe_tools(
                 None => prepare_flawfinder(&root).await,
             };
             match prepared {
-                Ok(version) => Some(version),
+                Ok(version) => Some(ToolReady::Version(version)),
                 Err(error) => {
-                    detail = Some(error);
+                    setup_issue = Some(error);
                     None
                 }
             }
+        } else if name != "flawfinder" && EXTERNAL.contains(&name.as_str()) {
+            version(command.as_os_str()).await.map(ToolReady::Version)
         } else {
-            version(command.as_os_str()).await
+            None
         };
-        let action = tool_version.is_none().then(|| match detail {
-            Some(error) => format!("{error} {}", recovery(&name)),
-            None => recovery(&name).into(),
+        let (version, origin) = match ready {
+            Some(ToolReady::Version(version)) => (Some(version), None),
+            Some(ToolReady::Origin(origin)) => (None, Some(origin)),
+            None => (None, None),
+        };
+        let found = origin.is_some() || version.is_some();
+        let action = (!found).then(|| {
+            if name == "flawfinder" && configured.is_some() {
+                "Vérifiez le chemin tools.flawfinder.path ou choisissez un exécutable flawfinder compatible."
+            } else if name == "flawfinder" && !recent_ctrace {
+                "Choisissez ctrace v0.85.0 ou une version ultérieure pour préparer flawfinder automatiquement."
+            } else if name == "flawfinder" && setup_issue.as_ref().is_some_and(|issue| !matches!(issue.kind, IssueKind::PythonMissing | IssueKind::Environment)) {
+                "Réessayez la préparation ou indiquez tools.flawfinder.path."
+            } else {
+                recovery(&name)
+            }
         });
         result.push(ToolStatus {
             name,
-            found: tool_version.is_some(),
-            version: tool_version,
+            found,
+            version,
+            origin,
             action,
+            setup_issue,
         });
     }
     Ok(result)
@@ -556,16 +669,22 @@ mod tests {
             "tools": {"flawfinder":{"path":"flawfinder"}}
         });
         assert_eq!(
-            required_tools(Some(&config), true),
+            required_tools(Some(&config), true).unwrap(),
             ["ctrace_stack_analyzer"]
         );
-        assert!(required_tools(None, false).contains(&"flawfinder".to_string()));
+        assert!(required_tools(None, false)
+            .unwrap()
+            .contains(&"flawfinder".to_string()));
         let both =
             serde_json::json!({"analysis":{"static":true,"dynamic":true,"invoke":["cppcheck"]}});
-        let tools = required_tools(Some(&both), true);
+        let tools = required_tools(Some(&both), true).unwrap();
         assert_eq!(tools.iter().filter(|name| *name == "cppcheck").count(), 1);
         assert!(tools.contains(&"coretrace-runtime-analyzer".to_string()));
         assert!(tools.contains(&"coretrace-concurrency-analyzer".to_string()));
+        let legacy = serde_json::json!({"invoke":"flawfinder","analysis":{"invoke":null}});
+        assert_eq!(required_tools(Some(&legacy), true).unwrap(), ["flawfinder"]);
+        assert!(supports_portable_companions(Some("ctrace v0.85.0-custom")));
+        assert!(!supports_portable_companions(Some("ctrace v0.74.0-custom")));
     }
 
     #[tokio::test]
@@ -605,10 +724,10 @@ mod tests {
         );
         let (release, mut wheel) = wheel_metadata(&client, PYPI).await.unwrap();
         let correct = std::mem::replace(&mut wheel.digests.sha256, "0".repeat(64));
-        assert!(provision(root, &client, &release, &wheel)
+        let failure = provision(root, &client, &release, &wheel)
             .await
-            .unwrap_err()
-            .contains("SHA-256"));
+            .unwrap_err();
+        assert_eq!(failure.kind, IssueKind::Integrity);
         assert_eq!(installed(root).unwrap().directory, first.directory);
         wheel.digests.sha256 = correct;
         provision(root, &client, &release, &wheel).await.unwrap();

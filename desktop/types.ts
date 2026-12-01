@@ -90,7 +90,25 @@ export interface ToolStatus {
   name: string;
   found: boolean;
   version?: string | null;
+  origin?: "ctrace" | "distribution" | "configured" | null;
   action?: string | null;
+  setupIssue?: ToolIssue | null;
+}
+export interface ToolIssue {
+  kind:
+    | "configuration"
+    | "configurationSize"
+    | "lookup"
+    | "metadata"
+    | "unsupported"
+    | "download"
+    | "integrity"
+    | "pythonMissing"
+    | "environment"
+    | "launch"
+    | "version"
+    | "storage";
+  detail?: string | null;
 }
 /** What the desktop sends when a tool failed. */
 export interface ReportBody {
