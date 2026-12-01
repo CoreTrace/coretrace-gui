@@ -1092,6 +1092,13 @@ export function Analyses({
                   Illisibles {local.coverage.unreadable}
                 </p>
               )}
+              {local.counts && (
+                <p className="muted">
+                  Fichiers découverts {local.counts.discovered} · terminés{" "}
+                  {local.counts.completed} · ignorés {local.counts.skipped} · en
+                  échec {local.counts.failed}
+                </p>
+              )}
               {local.warnings?.map((warning) => (
                 <p className="notice" role="alert" key={warning}>
                   {warning}

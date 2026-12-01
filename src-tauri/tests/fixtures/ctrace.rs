@@ -12,11 +12,19 @@ fn main() {
         assert_eq!(std::fs::read_to_string(value("--config")).unwrap(), "{}");
         assert_eq!(std::fs::read_to_string(value("--compile-commands")).unwrap(), "[]");
     }
-    if std::fs::read_to_string(value("--input")).unwrap() == "wait" {
+    let input = std::fs::read_to_string(value("--input")).unwrap();
+    if input == "wait" {
         std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+    if input == "verbose" {
+        let line = "x".repeat(8192);
+        for _ in 0..192 {
+            println!("{line}");
+            eprintln!("{line}");
+        }
     }
     std::fs::write(value("--report-file"), r#"{"version":"2.1.0","runs":[{"results":[]}]}"#).unwrap();
     println!("analysis complete");
     eprintln!("fixture diagnostic");
-    std::process::exit(1);
+    std::process::exit(if input == "verbose" || input == "clean" { 0 } else { 1 });
 }

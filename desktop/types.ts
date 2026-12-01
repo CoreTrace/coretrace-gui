@@ -58,6 +58,12 @@ export interface LocalResult {
   stderr: string;
   report: string | null;
   cancelled: boolean;
+  counts?: {
+    discovered: number;
+    completed: number;
+    skipped: number;
+    failed: number;
+  } | null;
 }
 /** Whether a tool ctrace calls can be found on this machine. */
 export interface ToolStatus {
