@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import type { AnalyserStatus } from "../bridge";
 import { ToolCoverage } from "../components/ToolCoverage";
 import { Dialog } from "../components/Dialog";
@@ -65,19 +66,21 @@ export function AnalysisLaunch({
   // was preselected. Emptied by the reader, it is a run of no tools: no run.
   const nothingChosen = selection.edited && selection.selected.length === 0;
   return (
-    <Dialog title={`Analyser ${launch.workspace.name} ?`} close={close}>
+    <Dialog title={msg("Analyser {0} ?", launch.workspace.name)} close={close}>
       <dl className="launch-target">
         <div>
-          <dt>Projet</dt>
+          <dt>{msg("Projet")}</dt>
           <dd className="path-value">{launch.workspace.path}</dd>
         </div>
         <div>
-          <dt>Périmètre</dt>
+          <dt>{msg("Périmètre")}</dt>
           <dd>
-            Dossier entier
+            {msg("Dossier entier")}
             {launch.file && (
               <>
-                , ou <code>{launch.file}</code> pour une analyse locale
+                {msg(", ou ")}
+                <code>{launch.file}</code>
+                {msg(" pour une analyse locale")}
               </>
             )}
           </dd>
@@ -85,45 +88,53 @@ export function AnalysisLaunch({
       </dl>
       <section className="launch-options">
         <div>
-          <h3>Sur cette machine</h3>
+          <h3>{msg("Sur cette machine")}</h3>
           <p>
-            Les fichiers restent sur cette machine. Aucun CTU n’est utilisé.
+            {msg(
+              "Les fichiers restent sur cette machine. Aucun CTU n’est utilisé.",
+            )}
           </p>
           {analyserInfo?.path ? (
             <p className="muted">
-              Analyseur {analyserInfo.installedVersion ?? "choisi manuellement"}
+              {msg("Analyseur ")}
+              {analyserInfo.installedVersion ?? msg("choisi manuellement")}
             </p>
           ) : installing ? (
-            <p role="status">Préparation de l’analyseur CoreTrace…</p>
+            <p role="status">{msg("Préparation de l’analyseur CoreTrace…")}</p>
           ) : analyserInfo?.available ? (
             <p>
-              Pour analyser sur cette machine, CoreTrace doit télécharger son
-              analyseur officiel. {analyserInfo.available.version} ·{" "}
+              {msg(
+                "Pour analyser sur cette machine, CoreTrace doit télécharger son analyseur officiel. ",
+              )}
+              {analyserInfo.available.version} ·{" "}
               {downloadSize(analyserInfo.available.bytes)}
             </p>
           ) : analyserInfo ? (
             <p>
-              Aucun téléchargement officiel compatible. Choisissez un exécutable
-              ctrace installé.
+              {msg(
+                "Aucun téléchargement officiel compatible. Choisissez un exécutable ctrace installé.",
+              )}
             </p>
           ) : (
             <p role="status">
-              {analyserError || "Vérification de l’analyseur…"}
+              {analyserError || msg("Vérification de l’analyseur…")}
             </p>
           )}
           {installing && analyserInfo?.available && (
             <div role="status">
               <p>
                 {analyserInfo.received === analyserInfo.available.bytes
-                  ? "Vérification et installation…"
-                  : "Téléchargement de l’analyseur…"}
+                  ? msg("Vérification et installation…")
+                  : msg("Téléchargement de l’analyseur…")}
               </p>
               <progress
-                aria-label="Téléchargement de l’analyseur"
+                aria-label={msg("Téléchargement de l’analyseur")}
                 value={analyserInfo.received ?? 0}
                 max={analyserInfo.available.bytes}
               />
-              <button onClick={cancelInstall}>Annuler le téléchargement</button>
+              <button onClick={cancelInstall}>
+                {msg("Annuler le téléchargement")}
+              </button>
             </div>
           )}
           {analyserInfo?.prerequisite && (
@@ -133,7 +144,7 @@ export function AnalysisLaunch({
                 disabled={preparing}
                 onClick={() => void refreshAnalyser()}
               >
-                Vérifier les prérequis
+                {msg("Vérifier les prérequis")}
               </button>
             </div>
           )}
@@ -143,8 +154,9 @@ export function AnalysisLaunch({
           <ToolCoverage analyser={analyserInfo?.path ?? ""} />
           {dirty && (
             <p>
-              Les modifications du fichier ou du dossier analysé seront
-              enregistrées avant le lancement.
+              {msg(
+                "Les modifications du fichier ou du dossier analysé seront enregistrées avant le lancement.",
+              )}
             </p>
           )}
           {localAvailable && (
@@ -156,11 +168,11 @@ export function AnalysisLaunch({
               >
                 {analyserInfo?.path
                   ? dirty
-                    ? "Enregistrer et analyser le dossier"
-                    : "Analyser le dossier"
+                    ? msg("Enregistrer et analyser le dossier")
+                    : msg("Analyser le dossier")
                   : installing
                     ? "Analyser après la préparation"
-                    : "Télécharger et analyser le dossier"}
+                    : msg("Télécharger et analyser le dossier")}
               </button>
               {launch.file && (
                 <button
@@ -169,9 +181,9 @@ export function AnalysisLaunch({
                 >
                   {analyserInfo?.path
                     ? fileDirty
-                      ? "Enregistrer et analyser"
-                      : "Analyser"
-                    : "Télécharger et analyser"}{" "}
+                      ? msg("Enregistrer et analyser")
+                      : msg("Analyser")
+                    : msg("Télécharger et analyser")}{" "}
                   {launch.file}
                 </button>
               )}
@@ -182,21 +194,21 @@ export function AnalysisLaunch({
               disabled={preparing}
               onClick={() => void chooseLocalAnalyser()}
             >
-              Choisir ctrace
+              {msg("Choisir ctrace")}
             </button>
           )}
           {analyserError && (
             <button disabled={preparing} onClick={() => void refreshAnalyser()}>
-              Vérifier à nouveau
+              {msg("Vérifier à nouveau")}
             </button>
           )}
         </div>
         <div>
-          <h3>Dans le cloud</h3>
+          <h3>{msg("Dans le cloud")}</h3>
           <p>
-            Les fichiers du dossier, hors fichiers masqués et certains
-            identifiants, sont envoyés à CoreTrace Cloud avant le calcul du
-            devis. Vous confirmez les CTU avant le lancement.
+            {msg(
+              "Les fichiers du dossier, hors fichiers masqués et certains identifiants, sont envoyés à CoreTrace Cloud avant le calcul du devis. Vous confirmez les CTU avant le lancement.",
+            )}
           </p>
           {org ? (
             <>
@@ -212,14 +224,17 @@ export function AnalysisLaunch({
                   void runAnalysis("cloud", undefined, selection.request)
                 }
               >
-                Envoyer le dossier et calculer le devis · {org}
+                {msg("Envoyer le dossier et calculer le devis · ")}
+                {org}
               </button>
             </>
           ) : (
             <p className="muted">
-              Une connexion et une organisation sont nécessaires.{" "}
+              {msg("Une connexion et une organisation sont nécessaires.")}{" "}
               {signIn && (
-                <button onClick={signIn}>Se connecter à CoreTrace</button>
+                <button onClick={signIn}>
+                  {msg("Se connecter à CoreTrace")}
+                </button>
               )}
             </p>
           )}
@@ -232,10 +247,10 @@ export function AnalysisLaunch({
       )}
       <footer>
         <button disabled={preparing} onClick={close}>
-          Annuler
+          {msg("Annuler")}
         </button>
         <button disabled={preparing} onClick={chooseFolder}>
-          Ouvrir un autre dossier
+          {msg("Ouvrir un autre dossier")}
         </button>
       </footer>
     </Dialog>

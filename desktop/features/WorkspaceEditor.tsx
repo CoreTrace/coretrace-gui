@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import {
   forwardRef,
   useEffect,
@@ -312,7 +313,7 @@ function Tree({
               }
             }}
           >
-            Précédent
+            {msg("Précédent")}
           </button>
           <span role="status">
             {displayedOffset + 1}–{displayedOffset + listing.entries.length} /{" "}
@@ -334,7 +335,7 @@ function Tree({
               }
             }}
           >
-            Suivant
+            {msg("Suivant")}
           </button>
         </div>
       )}
@@ -597,7 +598,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               verified.content.replace(/\r\n/g, "\n"))
         ) {
           throw new Error(
-            "L’onglet affiche une autre révision. Fermez ou rechargez le fichier, puis réessayez.",
+            msg(
+              "L’onglet affiche une autre révision. Fermez ou rechargez le fichier, puis réessayez.",
+            ),
           );
         }
       }
@@ -683,7 +686,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     }, [active, visible]);
     const persist = async (target: Tab) => {
       if (savingRef.current)
-        throw new Error("Un enregistrement est déjà en cours.");
+        throw new Error(msg("Un enregistrement est déjà en cours."));
       savingRef.current = true;
       setSaving(true);
       try {
@@ -751,7 +754,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           setRefresh((old) => old + 1);
           setAllFiles(null);
           setRecovery(undefined);
-          notify("Copie du brouillon enregistrée.");
+          notify(msg("Copie du brouillon enregistrée."));
         } else {
           const disk = await desktop.read(workspace.id, target.path);
           if (action === "compare") {
@@ -831,9 +834,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       if (
         closing.dirty &&
         !(await confirm(
-          "Abandonner les modifications ?",
-          `${path} contient des modifications non enregistrées.`,
-          "Abandonner",
+          msg("Abandonner les modifications ?"),
+          msg("{0} contient des modifications non enregistrées.", path),
+          msg("Abandonner"),
         ))
       )
         return;
@@ -892,7 +895,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   <button
                     className="explorer-toggle"
                     aria-expanded={!collapsed[w.id]}
-                    aria-label={`${collapsed[w.id] ? "Déplier" : "Replier"} ${w.name}`}
+                    aria-label={`${collapsed[w.id] ? msg("Déplier") : msg("Replier")} ${w.name}`}
                     onClick={() =>
                       setCollapsed((all) => ({ ...all, [w.id]: !all[w.id] }))
                     }
@@ -911,14 +914,14 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                         {w.name}
                       </span>
                       {w.id === workspace.id && (
-                        <span className="sr-only">Projet actif</span>
+                        <span className="sr-only">{msg("Projet actif")}</span>
                       )}
                     </span>
                   </button>
                   {w.id === workspace.id && (
                     <button
                       className="icon"
-                      aria-label="Actualiser les fichiers"
+                      aria-label={msg("Actualiser les fichiers")}
                       onClick={() => {
                         setAllFiles(null);
                         setIndexError("");
@@ -955,8 +958,8 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               aria-controls={`${quickId}-explorer`}
               aria-label={
                 explorerOpen
-                  ? "Masquer l’explorateur"
-                  : "Afficher l’explorateur"
+                  ? msg("Masquer l’explorateur")
+                  : msg("Afficher l’explorateur")
               }
               onClick={() => setExplorerOpen((open) => !open)}
             >
@@ -970,7 +973,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               onClick={() => void save()}
             >
               <Save size={14} />
-              {saving ? "Enregistrement…" : "Enregistrer"}
+              {saving ? msg("Enregistrement…") : msg("Enregistrer")}
             </button>
             <button
               className="primary"
@@ -979,13 +982,14 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 run(tab && isLocalSource(tab.path) ? tab.path : undefined)
               }
             >
-              <Play size={14} /> Analyser
+              <Play size={14} />
+              {msg(" Analyser")}
             </button>
           </div>
           <div
             className="editor-tabs"
             role="tablist"
-            aria-label="Fichiers ouverts"
+            aria-label={msg("Fichiers ouverts")}
           >
             {tabs.map((t) => (
               <div
@@ -1023,17 +1027,17 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   <FileCode2 size={14} />
                   {tabLabels.get(t.path)}
                   {t.dirty && (
-                    <span className="dirty-dot" aria-label="Modifié" />
+                    <span className="dirty-dot" aria-label={msg("Modifié")} />
                   )}
                   {t.conflict && (
-                    <span className="error" aria-label="Conflit">
+                    <span className="error" aria-label={msg("Conflit")}>
                       !
                     </span>
                   )}
                 </button>
                 <button
                   className="icon"
-                  aria-label={`Fermer ${t.path}`}
+                  aria-label={msg("Fermer {0}", t.path)}
                   onClick={() => void close(t.path)}
                 >
                   <X size={12} />
@@ -1046,11 +1050,12 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               {tab.conflict && (
                 <div className="notice inline">
                   <span>
-                    Le fichier a changé sur le disque. Votre brouillon est
-                    conservé.
+                    {msg(
+                      "Le fichier a changé sur le disque. Votre brouillon est conservé.",
+                    )}
                   </span>
                   <button onClick={() => startRecovery(tab.path)}>
-                    Résoudre le conflit
+                    {msg("Résoudre le conflit")}
                   </button>
                 </div>
               )}
@@ -1062,7 +1067,13 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 theme="vs-dark"
                 onMount={mounted}
                 options={{
-                  ariaLabel: `Éditeur de ${tab.path}. ${navigator.userAgent.includes("Macintosh") ? "Ctrl+Maj+M" : "Ctrl+M"} pour déplacer le focus avec Tab.`,
+                  ariaLabel: msg(
+                    "Éditeur de {0}. {1} pour déplacer le focus avec Tab.",
+                    tab.path,
+                    navigator.userAgent.includes("Macintosh")
+                      ? msg("Ctrl+Maj+M")
+                      : "Ctrl+M",
+                  ),
                   automaticLayout: true,
                   fontSize: 13,
                   fontFamily: "'Cascadia Code', 'Consolas', monospace",
@@ -1075,8 +1086,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               <div className="editor-status">
                 <span>{language(tab.path)} · UTF-8</span>
                 <span>
-                  Ctrl/Cmd + S : enregistrer · Ctrl/Cmd + P : ouvrir un fichier
-                  · Ctrl/Cmd + F : rechercher
+                  {msg(
+                    "Ctrl/Cmd + S : enregistrer · Ctrl/Cmd + P : ouvrir un fichier · Ctrl/Cmd + F : rechercher",
+                  )}
                 </span>
               </div>
             </>
@@ -1084,8 +1096,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
             <div className="empty centered">
               <FileCode2 size={36} />
               <p>
-                Choisissez un fichier dans l’explorateur, ou Ctrl+P pour le
-                nommer.
+                {msg(
+                  "Choisissez un fichier dans l’explorateur, ou Ctrl+P pour le nommer.",
+                )}
               </p>
               <span className="small muted">{workspace.path}</span>
             </div>
@@ -1093,7 +1106,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
         </section>
         {visible && recovery && (
           <Dialog
-            title="Résoudre le conflit"
+            title={msg("Résoudre le conflit")}
             close={() => {
               if (!recovering) setRecovery(undefined);
             }}
@@ -1107,11 +1120,11 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
             {recovery.disk && (
               <div className="conflict-comparison">
                 <label>
-                  Sur le disque
+                  {msg("Sur le disque")}
                   <textarea readOnly value={recovery.disk.content} />
                 </label>
                 <label>
-                  Votre brouillon
+                  {msg("Votre brouillon")}
                   <textarea
                     readOnly
                     value={getModel(recovery.path)?.getValue() ?? ""}
@@ -1120,7 +1133,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               </div>
             )}
             <label>
-              Chemin relatif de la copie
+              {msg("Chemin relatif de la copie")}
               <input
                 value={recovery.copyPath}
                 onChange={(event) => {
@@ -1133,44 +1146,44 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 disabled={recovering}
                 onClick={() => setRecovery(undefined)}
               >
-                Annuler
+                {msg("Annuler")}
               </button>
               <button
                 disabled={recovering}
                 onClick={() => void recover("compare")}
               >
-                Comparer
+                {msg("Comparer")}
               </button>
               <button
                 disabled={recovering || !recovery.copyPath.trim()}
                 onClick={() => void recover("copy")}
               >
-                Enregistrer une copie
+                {msg("Enregistrer une copie")}
               </button>
               <button
                 disabled={recovering}
                 onClick={() => void recover("reload")}
               >
-                Recharger et abandonner le brouillon
+                {msg("Recharger et abandonner le brouillon")}
               </button>
             </footer>
           </Dialog>
         )}
         {quickOpen && visible && (
-          <Dialog title="Ouvrir un fichier" close={dismissQuick}>
+          <Dialog title={msg("Ouvrir un fichier")} close={dismissQuick}>
             <label className="search">
               <Search size={15} />
               <input
                 ref={quickInput}
                 role="combobox"
-                aria-label="Nom du fichier"
+                aria-label={msg("Nom du fichier")}
                 aria-controls={quickId}
                 aria-expanded="true"
                 aria-autocomplete="list"
                 aria-activedescendant={
                   matches[cursor] ? `${quickId}-${cursor}` : undefined
                 }
-                placeholder="Nom ou chemin…"
+                placeholder={msg("Nom ou chemin…")}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
@@ -1202,44 +1215,51 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                     quickInput.current?.focus();
                   }}
                 >
-                  Effacer
+                  {msg("Effacer")}
                 </button>
               )}
             </label>
             <span
               className="sr-only"
               role="status"
-              aria-label="Fichier sélectionné"
+              aria-label={msg("Fichier sélectionné")}
             >
               {quickAnnouncement}
             </span>
             {allFiles?.partial && (
               <p role="status" className="muted small">
-                Index partiel. Vous pouvez ouvrir un chemin relatif directement.
+                {msg(
+                  "Index partiel. Vous pouvez ouvrir un chemin relatif directement.",
+                )}
               </p>
             )}
             {directPath && !matches.includes(directPath) && (
               <button onClick={() => chooseQuick(directPath)}>
-                Ouvrir {directPath}
+                {msg("Ouvrir ")}
+                {directPath}
               </button>
             )}
             <div
               id={quickId}
               className="quick-open"
               role="listbox"
-              aria-label="Fichiers"
+              aria-label={msg("Fichiers")}
             >
               {indexError ? (
                 <p role="alert">
                   {indexError}{" "}
-                  <button onClick={() => setIndexError("")}>Réessayer</button>
+                  <button onClick={() => setIndexError("")}>
+                    {msg("Réessayer")}
+                  </button>
                 </p>
               ) : allFiles === null ? (
                 <p role="status" className="muted small">
-                  Lecture du dossier…
+                  {msg("Lecture du dossier…")}
                 </p>
               ) : matches.length === 0 ? (
-                <p className="muted small">Aucun fichier ne correspond.</p>
+                <p className="muted small">
+                  {msg("Aucun fichier ne correspond.")}
+                </p>
               ) : (
                 matches.map((path, i) => (
                   <button

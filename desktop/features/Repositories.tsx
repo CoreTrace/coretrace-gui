@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import { ArrowUpRight, FolderGit2, GitBranch, Search } from "lucide-react";
 import { desktop, errorMessage, native } from "../bridge";
 import type { CloudModel } from "../useCloud";
@@ -57,21 +58,22 @@ export function Repositories({
     <div className="page">
       <div className="page-heading">
         <div>
-          <div className="eyebrow">CODE & SOURCES</div>
-          <h1>Dépôts</h1>
+          <div className="eyebrow">{msg("CODE & SOURCES")}</div>
+          <h1>{msg("Dépôts")}</h1>
           <p>
-            Retrouvez les dépôts de votre organisation ou clonez un projet
-            GitHub.
+            {msg(
+              "Retrouvez les dépôts de votre organisation ou clonez un projet GitHub.",
+            )}
           </p>
         </div>
         <button className="primary" onClick={() => clone()}>
           <GitBranch size={16} />
-          Cloner un dépôt
+          {msg("Cloner un dépôt")}
         </button>
       </div>
       <div className="section-heading">
         <h2>
-          Dépôts connectés{" "}
+          {msg("Dépôts connectés")}{" "}
           {cloud.org && <span className="muted">/ {cloud.org}</span>}
         </h2>
         <button
@@ -81,30 +83,31 @@ export function Repositories({
               .catch((e) => notify(errorMessage(e)))
           }
         >
-          Gérer les connexions <ArrowUpRight size={14} />
+          {msg("Gérer les connexions ")}
+          <ArrowUpRight size={14} />
         </button>
       </div>
       {native && inventoryError ? (
         <p role="alert">
-          Impossible de vérifier les copies locales.{" "}
+          {msg("Impossible de vérifier les copies locales.")}{" "}
           <button
             onClick={() => {
               setInventoryError("");
               setInventoryAttempt((n) => n + 1);
             }}
           >
-            Réessayer
+            {msg("Réessayer")}
           </button>
         </p>
       ) : native && cloned === null && cloud.repositories.length > 0 ? (
-        <p role="status">Vérification des copies locales…</p>
+        <p role="status">{msg("Vérification des copies locales…")}</p>
       ) : null}
       {cloud.repositories.length > 0 && (
         <label className="search">
           <Search size={15} />
           <input
-            aria-label="Rechercher un dépôt"
-            placeholder="Rechercher un dépôt…"
+            aria-label={msg("Rechercher un dépôt")}
+            placeholder={msg("Rechercher un dépôt…")}
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
@@ -113,8 +116,8 @@ export function Repositories({
           />
           <span className="muted small count">
             {search.trim()
-              ? `${matching.length} sur ${cloud.repositories.length}`
-              : `${cloud.repositories.length} dépôts`}
+              ? msg("{0} sur {1}", matching.length, cloud.repositories.length)
+              : msg("{0} dépôts", cloud.repositories.length)}
           </span>
         </label>
       )}
@@ -125,18 +128,19 @@ export function Repositories({
             setLimit(PAGE);
           }}
         >
-          Effacer la recherche
+          {msg("Effacer la recherche")}
         </button>
       )}
       {cloud.repositories.length && !matching.length ? (
-        <p role="status">Aucun dépôt ne correspond à la recherche.</p>
+        <p role="status">{msg("Aucun dépôt ne correspond à la recherche.")}</p>
       ) : null}
       {cloud.states?.repositories?.loading && (
-        <p role="status">Chargement des dépôts…</p>
+        <p role="status">{msg("Chargement des dépôts…")}</p>
       )}
       {cloud.states?.repositories?.error && (
         <p className="notice" role="status">
-          Liste de dépôts incomplète. {cloud.states.repositories.error}
+          {msg("Liste de dépôts incomplète. ")}
+          {cloud.states.repositories.error}
         </p>
       )}
       {cloud.repositories.length ? (
@@ -147,7 +151,9 @@ export function Repositories({
                 <div className="inline">
                   <FolderGit2 size={22} />
                   <span className={`badge ${repo.enabled ? "clean" : ""}`}>
-                    {repo.enabled ? "Analyse activée" : "Analyse désactivée"}
+                    {repo.enabled
+                      ? msg("Analyse activée")
+                      : msg("Analyse désactivée")}
                   </span>
                 </div>
                 <h3>{repo.full_name}</h3>
@@ -158,8 +164,10 @@ export function Repositories({
                   <button
                     title={
                       cloned?.includes(repo.full_name)
-                        ? "Déjà cloné sur cette machine"
-                        : "Ouvre une copie existante ou clone le dépôt sur cette machine"
+                        ? msg("Déjà cloné sur cette machine")
+                        : msg(
+                            "Ouvre une copie existante ou clone le dépôt sur cette machine",
+                          )
                     }
                     onClick={() =>
                       cloned?.includes(repo.full_name)
@@ -168,14 +176,14 @@ export function Repositories({
                     }
                   >
                     {cloned?.includes(repo.full_name)
-                      ? "Ouvrir"
+                      ? msg("Ouvrir")
                       : cloned
-                        ? "Cloner et ouvrir"
-                        : "Ouvrir ou cloner"}
+                        ? msg("Cloner et ouvrir")
+                        : msg("Ouvrir ou cloner")}
                   </button>
                   {repo.enabled ? (
                     <button className="primary" onClick={() => analyse(repo)}>
-                      Analyser
+                      {msg("Analyser")}
                     </button>
                   ) : (
                     // Enabling happens on the web; a disabled button here only
@@ -187,7 +195,8 @@ export function Repositories({
                           .catch((e) => notify(errorMessage(e)))
                       }
                     >
-                      Activer sur le web <ArrowUpRight size={14} />
+                      {msg("Activer sur le web ")}
+                      <ArrowUpRight size={14} />
                     </button>
                   )}
                 </footer>
@@ -199,7 +208,9 @@ export function Repositories({
               className="show-more"
               onClick={() => setLimit((current) => current + PAGE)}
             >
-              Afficher plus ({remaining} restants)
+              {msg("Afficher plus (")}
+              {remaining}
+              {msg(" restants)")}
             </button>
           )}
         </>
@@ -209,15 +220,18 @@ export function Repositories({
           <FolderGit2 size={36} />
           <h2>
             {cloud.me
-              ? "Aucun dépôt GitHub connecté"
-              : "Connectez votre compte CoreTrace"}
+              ? msg("Aucun dépôt GitHub connecté")
+              : msg("Connectez votre compte CoreTrace")}
           </h2>
           <p>
-            La plateforme liste les dépôts autorisés par l’installation GitHub
-            de votre organisation.
+            {msg(
+              "La plateforme liste les dépôts autorisés par l’installation GitHub de votre organisation.",
+            )}
           </p>
           <p className="small muted">
-            Le clonage manuel reste disponible sans connexion CoreTrace.
+            {msg(
+              "Le clonage manuel reste disponible sans connexion CoreTrace.",
+            )}
           </p>
         </div>
       )}

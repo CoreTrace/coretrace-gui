@@ -1,3 +1,5 @@
+import { msg } from "./i18n";
+import { useLanguage } from "./useLanguage";
 import { QuoteDecision } from "./components/QuoteDecision";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
@@ -92,6 +94,7 @@ function restoreEditorSession(): EditorSession {
 }
 
 export default function App() {
+  useLanguage();
   const cloud = useCloud();
   const [page, setPage] = useState<Page>("home");
   const [collapsed, setCollapsed] = useState(false);
@@ -362,26 +365,26 @@ export default function App() {
     exitPending.current = true;
     try {
       const decision = await confirm(
-        restart ? "Redémarrer CoreTrace ?" : "Fermer CoreTrace ?",
+        restart ? msg("Redémarrer CoreTrace ?") : msg("Fermer CoreTrace ?"),
         [
-          installing && "Le téléchargement de l’analyseur est en cours.",
-          localRunning && "Une analyse locale est en cours.",
-          anyDirty && "Des modifications ne sont pas enregistrées.",
-          restart && "La mise à jour sera installée.",
+          installing && msg("Le téléchargement de l’analyseur est en cours."),
+          localRunning && msg("Une analyse locale est en cours."),
+          anyDirty && msg("Des modifications ne sont pas enregistrées."),
+          restart && msg("La mise à jour sera installée."),
         ]
           .filter(Boolean)
           .join(" "),
         anyDirty
           ? restart
-            ? "Enregistrer et redémarrer"
-            : "Enregistrer et quitter"
+            ? msg("Enregistrer et redémarrer")
+            : msg("Enregistrer et quitter")
           : restart
-            ? "Redémarrer"
-            : "Quitter",
+            ? msg("Redémarrer")
+            : msg("Quitter"),
         anyDirty
           ? restart
-            ? "Abandonner et redémarrer"
-            : "Quitter"
+            ? msg("Abandonner et redémarrer")
+            : msg("Quitter")
           : undefined,
       );
       if (!decision) return;
@@ -435,7 +438,9 @@ export default function App() {
   const canSwitch = async () => {
     if (busy || localRunning || installing || preparing || restoring) {
       setMessage(
-        "Attendez la fin de l’opération en cours avant de changer de dossier.",
+        msg(
+          "Attendez la fin de l’opération en cours avant de changer de dossier.",
+        ),
       );
       return false;
     }
@@ -472,10 +477,10 @@ export default function App() {
       const handle = editorHandles.current.get(id);
       if (handle?.hasDrafts()) {
         const decision = await confirm(
-          "Fermer le dossier ?",
-          "Ce dossier contient des modifications non enregistrées.",
-          "Tout enregistrer",
-          "Abandonner",
+          msg("Fermer le dossier ?"),
+          msg("Ce dossier contient des modifications non enregistrées."),
+          msg("Tout enregistrer"),
+          msg("Abandonner"),
         );
         if (!decision) return;
         if (decision === true) {
@@ -504,7 +509,7 @@ export default function App() {
   };
   const openFolder = async () => {
     if (!(await canSwitch())) return;
-    setBusy("Ouverture du dossier…");
+    setBusy(msg("Ouverture du dossier…"));
     try {
       const next = await desktop.chooseWorkspace();
       activate(next);
@@ -518,7 +523,11 @@ export default function App() {
   const cloneRepo = async (name: string, existingOnly = false) => {
     if (!(await canSwitch())) return;
     setCloneError("");
-    setBusy(existingOnly ? "Ouverture du dépôt…" : "Clonage du dépôt GitHub…");
+    setBusy(
+      existingOnly
+        ? msg("Ouverture du dépôt…")
+        : msg("Clonage du dépôt GitHub…"),
+    );
     try {
       const next = await desktop.cloneRepository(name, existingOnly);
       activate(next);
@@ -651,8 +660,9 @@ export default function App() {
           report === null
             ? {
                 ...result,
-                historyReportError:
+                historyReportError: msg(
                   "L’aperçu n’est plus conservé dans l’historique.",
+                ),
               }
             : { ...result, report },
         );
@@ -684,7 +694,9 @@ export default function App() {
     return new Promise<void>((resolve, reject) => {
       pendingOpen.current
         .get(id)
-        ?.reject(new Error("Une autre ouverture de fichier a été demandée."));
+        ?.reject(
+          new Error(msg("Une autre ouverture de fichier a été demandée.")),
+        );
       pendingOpen.current.set(id, { path, line, verified, resolve, reject });
       setVisited((old) => (old.has(id) ? old : new Set([...old, id])));
     });
@@ -731,8 +743,15 @@ export default function App() {
     if (error && candidates.length === 1) throw error;
     throw new Error(
       source.kind === "revision"
-        ? `Ouvrez ${source.repository} au commit ${source.commit} pour afficher ce résultat.`
-        : `Ouvrez le dossier ${source.workspace.path} pour afficher ce résultat.`,
+        ? msg(
+            "Ouvrez {0} au commit {1} pour afficher ce résultat.",
+            source.repository,
+            source.commit,
+          )
+        : msg(
+            "Ouvrez le dossier {0} pour afficher ce résultat.",
+            source.workspace.path,
+          ),
     );
   };
   const previewFinding = async (
@@ -742,12 +761,16 @@ export default function App() {
   ): Promise<SourceExcerpt> => {
     if (source.kind === "unknown") {
       throw new Error(
-        "Le rapport ne permet pas de vérifier le projet ou la révision de ce fichier.",
+        msg(
+          "Le rapport ne permet pas de vérifier le projet ou la révision de ce fichier.",
+        ),
       );
     }
     if (source.kind === "workspace" && source.historical) {
       throw new Error(
-        "Ce rapport historique ne conserve pas le fichier tel qu’il était lors de l’analyse.",
+        msg(
+          "Ce rapport historique ne conserve pas le fichier tel qu’il était lors de l’analyse.",
+        ),
       );
     }
     const { workspace, relative, document } = await readFindingSource(
@@ -757,7 +780,7 @@ export default function App() {
     const lines = document.content.split(/\r?\n/);
     if (!Number.isInteger(line) || line < 1 || line > lines.length) {
       throw new Error(
-        "Le numéro de ligne est absent ou hors du fichier disponible.",
+        msg("Le numéro de ligne est absent ou hors du fichier disponible."),
       );
     }
     const firstLine = Math.max(1, line - 4);
@@ -783,13 +806,18 @@ export default function App() {
       if (source.kind === "unknown") {
         if (!workspace)
           throw new Error(
-            "Ouvrez un dossier pour comparer ce résultat avec les fichiers locaux.",
+            msg(
+              "Ouvrez un dossier pour comparer ce résultat avec les fichiers locaux.",
+            ),
           );
         if (
           !(await confirm(
-            "Comparer avec le dossier ouvert ?",
-            `Cette analyse ne permet pas de vérifier le dossier ou la révision du fichier. Ouvrir la copie dans ${workspace.name} ?`,
-            "Ouvrir la copie locale",
+            msg("Comparer avec le dossier ouvert ?"),
+            msg(
+              "Cette analyse ne permet pas de vérifier le dossier ou la révision du fichier. Ouvrir la copie dans {0} ?",
+              workspace.name,
+            ),
+            msg("Ouvrir la copie locale"),
           ))
         )
           return;
@@ -797,9 +825,12 @@ export default function App() {
       } else if (source.kind === "workspace" && source.historical) {
         if (
           !(await confirm(
-            "Ouvrir la copie locale ?",
-            `Le rapport provient de ${source.workspace.name}. L’historique ne conserve pas l’état du fichier au moment de l’analyse.`,
-            "Ouvrir la copie locale",
+            msg("Ouvrir la copie locale ?"),
+            msg(
+              "Le rapport provient de {0}. L’historique ne conserve pas l’état du fichier au moment de l’analyse.",
+              source.workspace.name,
+            ),
+            msg("Ouvrir la copie locale"),
           ))
         )
           return;
@@ -820,7 +851,9 @@ export default function App() {
         editorHandles.current.get(target.id)?.hasDrafts(relative)
       ) {
         throw new Error(
-          "Enregistrez ou fermez vos brouillons avant d’ouvrir le fichier à la révision analysée.",
+          msg(
+            "Enregistrez ou fermez vos brouillons avant d’ouvrir le fichier à la révision analysée.",
+          ),
         );
       }
       reportScroll.current = mainContent.current?.scrollTop ?? 0;
@@ -834,8 +867,8 @@ export default function App() {
           selectedJob?.source?.repo_full_name ??
           selectedJob?.label ??
           (localActivity?.workspace.name
-            ? `Analyse locale ? ${localActivity.workspace.name}`
-            : "Rapport d?analyse"),
+            ? msg("Analyse locale · {0}", localActivity.workspace.name)
+            : msg("Rapport d’analyse")),
         line,
       });
       setPage("workspace");
@@ -873,7 +906,9 @@ export default function App() {
     setSelectedJob(null);
     setPage("analyses");
   };
-  const sidebarToggleLabel = collapsed ? "Déployer le menu" : "Réduire le menu";
+  const sidebarToggleLabel = collapsed
+    ? msg("Déployer le menu")
+    : msg("Réduire le menu");
   return (
     <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
       <aside className="sidebar">
@@ -897,40 +932,40 @@ export default function App() {
         </div>
         <button
           className="new-analysis"
-          aria-label="Nouvelle analyse"
+          aria-label={msg("Nouvelle analyse")}
           disabled={analysisBusy}
           onClick={() => void newAnalysis()}
         >
           <Plus size={17} />
-          <span>Nouvelle analyse</span>
+          <span>{msg("Nouvelle analyse")}</span>
         </button>
-        <div className="nav-label">ESPACE DE TRAVAIL</div>
-        <nav aria-label="Navigation principale">
+        <div className="nav-label">{msg("ESPACE DE TRAVAIL")}</div>
+        <nav aria-label={msg("Navigation principale")}>
           {navigation.map(({ id, icon: Icon }) => (
             <button
               key={id}
-              title={pages[id]}
+              title={msg(pages[id])}
               className={page === id ? "active" : ""}
               aria-current={page === id ? "page" : undefined}
               onClick={() => setPage(id)}
             >
               <Icon size={18} />
-              <span>{pages[id]}</span>
+              <span>{msg(pages[id])}</span>
               {id === "analyses" && cloud.jobs.length > 0 && (
                 <span className="nav-count">{cloud.jobs.length}</span>
               )}
             </button>
           ))}
         </nav>
-        <div className="nav-label">COMPTE</div>
-        <nav aria-label="Compte">
+        <div className="nav-label">{msg("COMPTE")}</div>
+        <nav aria-label={msg("Compte")}>
           <button
-            title="Paramètres"
+            title={msg("Paramètres")}
             className={page === "settings" ? "active" : ""}
             onClick={() => setPage("settings")}
           >
             <Settings2 size={18} />
-            <span>Paramètres</span>
+            <span>{msg("Paramètres")}</span>
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -939,7 +974,9 @@ export default function App() {
               nothing the reader could act on. */}
           <button
             className="profile"
-            aria-label={cloud.me ? "Compte CoreTrace" : "Se connecter"}
+            aria-label={
+              cloud.me ? msg("Compte CoreTrace") : msg("Se connecter")
+            }
             onClick={() => (cloud.me ? setPage("settings") : setLogin(true))}
           >
             <span className="avatar">
@@ -954,13 +991,13 @@ export default function App() {
                 {cloud.me
                   ? (cloud.me.principal.name ??
                     cloud.me.email ??
-                    "Compte connecté")
-                  : "Se connecter"}
+                    msg("Compte connecté"))
+                  : msg("Se connecter")}
               </strong>
               <small>
                 {cloud.me
-                  ? cloud.org || "Aucune organisation"
-                  : "Accéder à CoreTrace Cloud"}
+                  ? cloud.org || msg("Aucune organisation")
+                  : msg("Accéder à CoreTrace Cloud")}
               </small>
             </span>
           </button>
@@ -973,9 +1010,9 @@ export default function App() {
               <>
                 <label className="active-project">
                   <FolderOpen size={15} aria-hidden="true" />
-                  <span>Projet actif</span>
+                  <span>{msg("Projet actif")}</span>
                   <select
-                    aria-label="Dossier actif"
+                    aria-label={msg("Dossier actif")}
                     className="folder-picker"
                     title={workspace.path}
                     value={workspace.id}
@@ -994,14 +1031,16 @@ export default function App() {
                 </label>
                 <button
                   className="text-button"
-                  title="Ouvrir un autre dossier dans cet espace de travail"
+                  title={msg(
+                    "Ouvrir un autre dossier dans cet espace de travail",
+                  )}
                   onClick={() => void openFolder()}
                 >
                   <FolderPlus size={15} />
                 </button>
                 <button
                   className="text-button"
-                  title={`Fermer ${workspace.name}`}
+                  title={msg("Fermer {0}", workspace.name)}
                   onClick={() => void closeFolder(workspace.id)}
                 >
                   <X size={15} />
@@ -1014,7 +1053,7 @@ export default function App() {
               <label className="org-picker">
                 <Building2 size={14} />
                 <select
-                  aria-label="Organisation active"
+                  aria-label={msg("Organisation active")}
                   disabled={
                     cloudRun.busy ||
                     running(cloudRun.phase) ||
@@ -1039,7 +1078,7 @@ export default function App() {
               className="icon"
               disabled={cloud.loading}
               onClick={() => void cloud.refresh()}
-              aria-label="Actualiser les données"
+              aria-label={msg("Actualiser les données")}
             >
               <RefreshCw size={16} className={cloud.loading ? "spin" : ""} />
             </button>
@@ -1051,7 +1090,8 @@ export default function App() {
                   .catch((e) => setMessage(errorMessage(e)))
               }
             >
-              Ouvrir sur le web <ArrowUpRight size={14} />
+              {msg("Ouvrir sur le web ")}
+              <ArrowUpRight size={14} />
             </button>
           </div>
         </header>
@@ -1070,14 +1110,17 @@ export default function App() {
         />
         {!native && (
           <div className="preview-notice">
-            Aperçu navigateur · Ouvrez l’application desktop pour accéder aux
-            dossiers, à GitHub et à votre compte.
+            {msg(
+              "Aperçu navigateur · Ouvrez l’application desktop pour accéder aux dossiers, à GitHub et à votre compte.",
+            )}
           </div>
         )}
         {cloud.error && (
           <div className="global-error" role="alert">
             {cloud.error}
-            <button onClick={() => void cloud.retry()}>Réessayer</button>
+            <button onClick={() => void cloud.retry()}>
+              {msg("Réessayer")}
+            </button>
           </div>
         )}
         <main
@@ -1194,14 +1237,19 @@ export default function App() {
             hidden={page !== "workspace"}
           >
             {findingReturn && (
-              <nav className="source-navigation" aria-label="Retour au rapport">
+              <nav
+                className="source-navigation"
+                aria-label={msg("Retour au rapport")}
+              >
                 <button className="text-button" onClick={returnToReport}>
-                  <ArrowLeft size={15} /> Revenir aux résultats
+                  <ArrowLeft size={15} />
+                  {msg(" Revenir aux résultats")}
                 </button>
                 <span title={findingReturn.report}>{findingReturn.report}</span>
                 {findingReturn.line > 0 && (
                   <span className="source-line-label">
-                    Ligne signalée {findingReturn.line}
+                    {msg("Ligne signalée ")}
+                    {findingReturn.line}
                   </span>
                 )}
               </nav>
@@ -1220,7 +1268,9 @@ export default function App() {
                 >
                   <Suspense
                     fallback={
-                      <div className="empty">Chargement de l’éditeur…</div>
+                      <div className="empty">
+                        {msg("Chargement de l’éditeur…")}
+                      </div>
                     }
                   >
                     <WorkspaceEditor
@@ -1280,19 +1330,20 @@ export default function App() {
             {!workspace && (
               <div className="empty centered">
                 <Code2 size={45} />
-                <h1>Un espace pour votre code.</h1>
+                <h1>{msg("Un espace pour votre code.")}</h1>
                 <p>
-                  Ouvrez un dossier local ou clonez un dépôt GitHub pour
-                  commencer.
+                  {msg(
+                    "Ouvrez un dossier local ou clonez un dépôt GitHub pour commencer.",
+                  )}
                 </p>
                 <div className="inline">
                   <button className="primary" onClick={() => void openFolder()}>
                     <FolderOpen size={16} />
-                    Ouvrir un dossier
+                    {msg("Ouvrir un dossier")}
                   </button>
                   <button onClick={() => openCloneDialog()}>
                     <FolderGit2 size={16} />
-                    Cloner depuis GitHub
+                    {msg("Cloner depuis GitHub")}
                   </button>
                 </div>
               </div>
@@ -1305,23 +1356,23 @@ export default function App() {
         <footer className="app-status">
           <span className="sr-only" role="status">
             {localRunning
-              ? "Analyse locale en cours"
+              ? msg("Analyse locale en cours")
               : busy ||
                 {
-                  stop_requested: "Arrêt du travail demandé",
-                  rejected: "Refus de la plateforme",
-                  detached: "Suivi du travail interrompu",
-                  packing: "Préparation de l’archive",
-                  uploading: "Envoi des fichiers",
-                  verifying: "Vérification des fichiers",
-                  quoting: "Calcul du devis",
-                  running: "Analyse cloud en cours",
-                  done: "Analyse terminée",
-                  cancelled: "Analyse annulée",
-                  failed: "Échec de l’analyse",
+                  stop_requested: msg("Arrêt du travail demandé"),
+                  rejected: msg("Refus de la plateforme"),
+                  detached: msg("Suivi du travail interrompu"),
+                  packing: msg("Préparation de l’archive"),
+                  uploading: msg("Envoi des fichiers"),
+                  verifying: msg("Vérification des fichiers"),
+                  quoting: msg("Calcul du devis"),
+                  running: msg("Analyse cloud en cours"),
+                  done: msg("Analyse terminée"),
+                  cancelled: msg("Analyse annulée"),
+                  failed: msg("Échec de l’analyse"),
                   idle: "",
-                  quoted: "Devis disponible",
-                  expired: "Devis expiré",
+                  quoted: msg("Devis disponible"),
+                  expired: msg("Devis expiré"),
                 }[cloudRun.phase.phase]}
           </span>
           <span className="grow">
@@ -1334,7 +1385,7 @@ export default function App() {
                     className="text-button"
                     onClick={() => void cloudRun.cancel()}
                   >
-                    Annuler
+                    {msg("Annuler")}
                   </button>
                 )}
               </>
@@ -1342,15 +1393,16 @@ export default function App() {
               <>
                 <LoaderCircle className="spin" size={13} />
                 {localProgress?.discovering
-                  ? "Découverte des sources"
-                  : "Analyse locale en cours"}{" "}
+                  ? msg("Découverte des sources")
+                  : msg("Analyse locale en cours")}{" "}
                 {localProgress && (
                   <>
                     {" · "}
-                    {localProgress.counts.discovered} découverts ·{" "}
-                    {localProgress.counts.completed} terminés ·{" "}
-                    {localProgress.counts.skipped} ignorés ·{" "}
-                    {localProgress.counts.failed} en échec
+                    {localProgress.counts.discovered}
+                    {msg(" découverts ·")} {localProgress.counts.completed}
+                    {msg(" terminés ·")} {localProgress.counts.skipped}
+                    {msg(" ignorés ·")} {localProgress.counts.failed}
+                    {msg(" en échec")}
                   </>
                 )}
                 <button
@@ -1361,7 +1413,7 @@ export default function App() {
                       .catch((e) => setMessage(errorMessage(e)))
                   }
                 >
-                  Arrêter
+                  {msg("Arrêter")}
                 </button>
               </>
             ) : busy ? (
@@ -1383,15 +1435,17 @@ export default function App() {
                       }
                     }}
                   >
-                    Voir le statut
+                    {msg("Voir le statut")}
                   </button>
                 )}
               </>
             ) : !native ? (
-              "Aperçu de l’interface"
+              msg("Aperçu de l’interface")
             ) : null}
           </span>
-          <span>{workspace ? workspace.name : "Aucun dossier ouvert"}</span>
+          <span>
+            {workspace ? workspace.name : msg("Aucun dossier ouvert")}
+          </span>
         </footer>
       </div>
       {/* A quote is a decision, not news: nothing is spent until it is taken,
@@ -1406,18 +1460,18 @@ export default function App() {
         (page !== "analyses" || selectedJob) && (
           <div className="toast decision" role="status">
             <span>
-              <strong>Analyse terminée</strong>
-              <small>Ses résultats sont prêts.</small>
+              <strong>{msg("Analyse terminée")}</strong>
+              <small>{msg("Ses résultats sont prêts.")}</small>
             </span>
             <button
               className="primary"
               onClick={() => void openCloudResult(finishedJob)}
             >
-              Voir les résultats
+              {msg("Voir les résultats")}
             </button>
             <button
               className="icon"
-              aria-label="Fermer la notification"
+              aria-label={msg("Fermer la notification")}
               onClick={() => setFinishedJob("")}
             >
               <X size={17} />
@@ -1439,7 +1493,7 @@ export default function App() {
           <span>{message}</span>
           <button
             className="icon"
-            aria-label="Fermer le message"
+            aria-label={msg("Fermer le message")}
             onClick={() => setMessage("")}
           >
             <X size={17} />
@@ -1447,8 +1501,8 @@ export default function App() {
         </div>
       )}
       {endingSession && (
-        <Dialog title="Fermeture de la session" close={() => {}}>
-          <p role="status">Finalisation en cours…</p>
+        <Dialog title={msg("Fermeture de la session")} close={() => {}}>
+          <p role="status">{msg("Finalisation en cours…")}</p>
         </Dialog>
       )}
       {login && (
@@ -1505,18 +1559,20 @@ export default function App() {
       )}
       {clone !== null && (
         <Dialog
-          title="Cloner un dépôt GitHub"
+          title={msg("Cloner un dépôt GitHub")}
           close={() => {
             if (!busy) setClone(null);
           }}
         >
           <p>
-            Choisissez un dépôt connecté ou saisissez{" "}
-            <code>propriétaire/dépôt</code>. CoreTrace le clone et le range avec
-            les autres ; le dossier est indiqué dans les paramètres.
+            {msg("Choisissez un dépôt connecté ou saisissez")}{" "}
+            <code>{msg("propriétaire/dépôt")}</code>
+            {msg(
+              ". CoreTrace le clone et le range avec les autres ; le dossier est indiqué dans les paramètres.",
+            )}
           </p>
           <label>
-            Dépôt GitHub
+            {msg("Dépôt GitHub")}
             <input
               autoFocus
               list="connected-repositories"
@@ -1546,9 +1602,9 @@ export default function App() {
             </p>
           ) : (
             <p className="muted small">
-              Les dépôts privés utilisent votre connexion Git locale. Si
-              nécessaire, connectez Git Credential Manager ou exécutez gh auth
-              setup-git.
+              {msg(
+                "Les dépôts privés utilisent votre connexion Git locale. Si nécessaire, connectez Git Credential Manager ou exécutez gh auth setup-git.",
+              )}
             </p>
           )}
           <footer>
@@ -1561,14 +1617,14 @@ export default function App() {
                   : setClone(null)
               }
             >
-              Annuler
+              {msg("Annuler")}
             </button>
             <button
               className="primary"
               disabled={!clone.trim() || !!busy}
               onClick={() => void cloneRepo(clone)}
             >
-              {busy ? "Clonage…" : "Cloner"}
+              {busy ? msg("Clonage…") : msg("Cloner")}
             </button>
           </footer>
         </Dialog>

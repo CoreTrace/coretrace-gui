@@ -1,3 +1,4 @@
+import { setLanguage } from "../i18n";
 import {
   act,
   cleanup,
@@ -168,3 +169,25 @@ it.each(["cancel", "unmount", "timeout"] as const)(
     expect(accept).not.toHaveBeenCalled();
   },
 );
+
+it("changes interface language immediately and remembers it across settings visits", async () => {
+  const view = show(null);
+  try {
+    await userEvent.selectOptions(
+      screen.getByLabelText("Langue de l’interface"),
+      "ja",
+    );
+    expect(document.documentElement.lang).toBe("ja");
+    expect(localStorage.getItem("coretrace.language")).toBe("ja");
+    expect(screen.getByRole("heading", { name: "設定" })).toBeDefined();
+    view.unmount();
+    show(null);
+    const picker = screen.getByLabelText("表示言語");
+    expect((picker as HTMLSelectElement).value).toBe("ja");
+    await userEvent.selectOptions(picker, "en");
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeDefined();
+  } finally {
+    cleanup();
+    setLanguage("fr");
+  }
+});

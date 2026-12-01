@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import { useEffect, useState } from "react";
 import { ExternalLink, LoaderCircle } from "lucide-react";
 import { desktop, errorMessage } from "../bridge";
@@ -56,7 +57,7 @@ export function Login({
             if (!seconds) {
               clearTimeout(timer);
               clearInterval(clock);
-              setError("Le code a expiré. Demandez un nouveau code.");
+              setError(msg("Le code a expiré. Demandez un nouveau code."));
             }
           }, 1000);
           timer = setTimeout(poll, interval);
@@ -78,16 +79,19 @@ export function Login({
     [],
   );
   return (
-    <Dialog title="Connexion à CoreTrace" close={close}>
+    <Dialog title={msg("Connexion à CoreTrace")} close={close}>
       <p>
-        Validez ce code dans votre navigateur. Votre session sera conservée dans
-        le coffre-fort du système.
+        {msg(
+          "Validez ce code dans votre navigateur. Votre session sera conservée dans le coffre-fort du système.",
+        )}
       </p>
       {code ? (
         <>
           <div className="device-code">{code.userCode}</div>
           <p className="muted">
-            Code valable {Math.ceil(remaining / 60)} minutes.
+            {msg("Code valable ")}
+            {Math.ceil(remaining / 60)}
+            {msg(" minutes.")}
           </p>
           <button
             disabled={!remaining}
@@ -96,11 +100,11 @@ export function Login({
                 .writeText(code.userCode)
                 .then(() => setCopied(true))
                 .catch(() =>
-                  setError("Copiez le code affiché pour continuer."),
+                  setError(msg("Copiez le code affiché pour continuer.")),
                 );
             }}
           >
-            {copied ? "Code copié" : "Copier le code"}
+            {copied ? msg("Code copié") : msg("Copier le code")}
           </button>
           <button
             disabled={!remaining}
@@ -111,25 +115,26 @@ export function Login({
                 .catch((e) => setError(errorMessage(e)))
             }
           >
-            Ouvrir la connexion <ExternalLink size={16} />
+            {msg("Ouvrir la connexion ")}
+            <ExternalLink size={16} />
           </button>
           <p className="muted small">{code.verificationUri}</p>
           {!error && (
             <p className="inline">
-              <LoaderCircle className="spin" size={16} /> En attente de
-              validation…
+              <LoaderCircle className="spin" size={16} />
+              {msg(" En attente de validation…")}
             </p>
           )}
         </>
       ) : (
-        !error && <p>Préparation de la connexion…</p>
+        !error && <p>{msg("Préparation de la connexion…")}</p>
       )}
       {error && (
         <>
           <p role="alert" className="error">
             {error}
           </p>
-          <button onClick={restart}>Demander un nouveau code</button>
+          <button onClick={restart}>{msg("Demander un nouveau code")}</button>
         </>
       )}
     </Dialog>

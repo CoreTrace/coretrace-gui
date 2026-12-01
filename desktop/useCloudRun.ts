@@ -1,3 +1,4 @@
+import { language, msg } from "./i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktop, errorMessage, native } from "./bridge";
 import type { CloudPhase } from "./types";
@@ -194,45 +195,67 @@ export function quoteDetails({
   org,
   deadline,
 }: Extract<CloudPhase, { phase: "quoted" }>): string {
-  return `Organisation : ${org} · ${
+  return msg(
+    "Organisation : {0} · {1}",
+    org,
     deadline
-      ? `Valable jusqu’au ${new Date(deadline).toLocaleString("fr-FR")}`
-      : "Échéance non communiquée"
-  }`;
+      ? msg(
+          "Valable jusqu’au {0}",
+          new Date(deadline).toLocaleString(language()),
+        )
+      : msg("Échéance non communiquée"),
+  );
 }
 
 export function quoteExpiredMessage(org: string): string {
-  return `Le devis pour ${org} a expiré. Relancez l’analyse pour obtenir un nouveau devis.`;
+  return msg(
+    "Le devis pour {0} a expiré. Relancez l’analyse pour obtenir un nouveau devis.",
+    org,
+  );
 }
 
 function megabytes(bytes: number): string {
   return bytes < 1024 * 1024
-    ? `${Math.max(1, Math.round(bytes / 1024))} Ko`
-    : `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+    ? msg("{0} Ko", Math.max(1, Math.round(bytes / 1024)))
+    : msg("{0} Mo", (bytes / (1024 * 1024)).toFixed(1));
 }
 
 export function describe(phase: CloudPhase): string | null {
   switch (phase.phase) {
     case "packing":
-      return `Préparation de l’archive : ${phase.files} fichiers (${megabytes(phase.bytes)})`;
+      return msg(
+        "Préparation de l’archive : {0} fichiers ({1})",
+        phase.files,
+        megabytes(phase.bytes),
+      );
     case "uploading":
-      return `Envoi de ${phase.files} fichiers (${phase.transferred ? megabytes(phase.transferred) : "0 Ko"} sur ${megabytes(phase.total)})`;
+      return msg(
+        "Envoi de {0} fichiers ({1} sur {2})",
+        phase.files,
+        phase.transferred ? megabytes(phase.transferred) : msg("0 Ko"),
+        megabytes(phase.total),
+      );
     case "verifying":
-      return "Vérification par la plateforme";
+      return msg("Vérification par la plateforme");
     case "quoting":
-      return "Calcul du coût";
+      return msg("Calcul du coût");
     case "stop_requested":
-      return "Arrêt demandé…";
+      return msg("Arrêt demandé…");
     case "running":
-      return "Analyse en cours dans le cloud";
+      return msg("Analyse en cours dans le cloud");
     case "rejected":
-      return `Analyse refusée. ${phase.reason}`;
+      return msg("Analyse refusée. {0}", phase.reason);
     case "detached":
-      return `Suivi de l’analyse interrompu. Consultez le statut dans l’historique cloud. ${phase.reason}`;
+      return msg(
+        "Suivi de l’analyse interrompu. Consultez le statut dans l’historique cloud. {0}",
+        phase.reason,
+      );
     case "cancelled":
       return phase.spent
-        ? "Analyse annulée. Les CTU réservés suivent les règles de la plateforme."
-        : "Analyse annulée. Aucun CTU n’a été débité.";
+        ? msg(
+            "Analyse annulée. Les CTU réservés suivent les règles de la plateforme.",
+          )
+        : msg("Analyse annulée. Aucun CTU n’a été débité.");
     default:
       return null;
   }

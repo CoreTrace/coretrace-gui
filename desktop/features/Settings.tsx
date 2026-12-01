@@ -1,3 +1,5 @@
+import { msg, LANGUAGES, setLanguage, type Language } from "../i18n";
+import { useLanguage } from "../useLanguage";
 import {
   ArrowUpRight,
   Github,
@@ -41,6 +43,7 @@ export function Settings({
   login: () => void;
   notify: (message: string) => void;
 }) {
+  const selectedLanguage = useLanguage();
   const [installError, setInstallError] = useState("");
   const [members, setMembers] = useState<Member[]>([]);
   const [connectingGitHub, setConnectingGitHub] = useState(false);
@@ -62,7 +65,9 @@ export function Settings({
     const deadline = setTimeout(
       () =>
         fail(
-          "La connexion GitHub n’a pas été confirmée. Vérifiez votre navigateur puis réessayez.",
+          msg(
+            "La connexion GitHub n’a pas été confirmée. Vérifiez votre navigateur puis réessayez.",
+          ),
         ),
       120_000,
     );
@@ -140,25 +145,43 @@ export function Settings({
   }, [cloud.org]);
   return (
     <div className="page settings">
-      <div className="eyebrow">VOTRE CONFIGURATION</div>
-      <h1>Paramètres</h1>
+      <div className="eyebrow">{msg("VOTRE CONFIGURATION")}</div>
+      <h1>{msg("Paramètres")}</h1>
+      <section className="panel setting-row">
+        <label htmlFor="interface-language">
+          {msg("Langue de l’interface")}
+        </label>
+        <select
+          id="interface-language"
+          value={selectedLanguage}
+          onChange={(event) => setLanguage(event.target.value as Language)}
+        >
+          {Object.entries(LANGUAGES).map(([code, name]) => (
+            <option key={code} value={code} lang={code}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </section>
       <section className="panel">
-        <h2>Compte CoreTrace</h2>
+        <h2>{msg("Compte CoreTrace")}</h2>
         <div className="setting-row">
           <div>
             {/* The platform names only API keys, so a signed-in human has no
                 principal name; the e-mail is the identity to show. */}
             <strong>
               {cloud.me
-                ? cloud.me.principal.name || cloud.me.email || "Compte connecté"
-                : "Non connecté"}
+                ? cloud.me.principal.name ||
+                  cloud.me.email ||
+                  msg("Compte connecté")
+                : msg("Non connecté")}
             </strong>
             <p className="muted">
               {cloud.me
                 ? cloud.me.orgs.length > 0
                   ? cloud.me.orgs.map((o) => o.slug).join(", ")
-                  : "Aucune organisation"
-                : "Connectez-vous pour retrouver vos organisations."}
+                  : msg("Aucune organisation")
+                : msg("Connectez-vous pour retrouver vos organisations.")}
             </p>
           </div>
           {cloud.me ? (
@@ -168,26 +191,30 @@ export function Settings({
               }
             >
               <LogOut size={15} />
-              Se déconnecter
+              {msg("Se déconnecter")}
             </button>
           ) : (
-            <button onClick={login}>Se connecter</button>
+            <button onClick={login}>{msg("Se connecter")}</button>
           )}
         </div>
         {cloud.me && (
           <div className="setting-row">
             <div>
-              <strong>Compte GitHub</strong>
+              <strong>{msg("Compte GitHub")}</strong>
               <p className="muted">
                 {githubConnected
-                  ? "CoreTrace retrouve les dépôts où l’application est déjà installée."
-                  : "Connectez GitHub pour retrouver vos dépôts sans réinstaller l’application."}
+                  ? msg(
+                      "CoreTrace retrouve les dépôts où l’application est déjà installée.",
+                    )
+                  : msg(
+                      "Connectez GitHub pour retrouver vos dépôts sans réinstaller l’application.",
+                    )}
               </p>
             </div>
             {githubConnected ? (
               <span className="pill connected">
                 <Github size={15} />
-                GitHub connecté
+                {msg("GitHub connecté")}
               </span>
             ) : (
               <button
@@ -200,15 +227,15 @@ export function Settings({
               >
                 <Github size={15} />
                 {connectingGitHub
-                  ? "Terminez dans le navigateur…"
-                  : "Connecter GitHub"}
+                  ? msg("Terminez dans le navigateur…")
+                  : msg("Connecter GitHub")}
               </button>
             )}
           </div>
         )}
         {connectingGitHub && !githubConnected && (
           <button onClick={() => setConnectingGitHub(false)}>
-            Annuler la connexion GitHub
+            {msg("Annuler la connexion GitHub")}
           </button>
         )}
         {linkError && (
@@ -217,11 +244,13 @@ export function Settings({
           </p>
         )}
         <p className="muted small">
-          Plateforme : {cloud.baseUrl || "Chargement…"}
+          {msg("Plateforme : ")}
+          {cloud.baseUrl || msg("Chargement…")}
         </p>
         {cloneLocation && (
           <p className="muted small">
-            Dépôts clonés dans : <code>{cloneLocation}</code>
+            {msg("Dépôts clonés dans : ")}
+            <code>{cloneLocation}</code>
           </p>
         )}
         <button
@@ -231,24 +260,30 @@ export function Settings({
               .catch((e) => notify(errorMessage(e)))
           }
         >
-          Gérer mon compte sur le web <ArrowUpRight size={14} />
+          {msg("Gérer mon compte sur le web ")}
+          <ArrowUpRight size={14} />
         </button>
       </section>
       <section className="panel">
         <div className="inline">
           <Settings2 size={19} />
-          <h2>Analyseur local</h2>
+          <h2>{msg("Analyseur local")}</h2>
         </div>
         <p>
           {analyserInfo?.installedVersion
-            ? `Analyseur officiel géré par CoreTrace · ${analyserInfo.installedVersion}`
+            ? msg(
+                "Analyseur officiel géré par CoreTrace · {0}",
+                analyserInfo.installedVersion,
+              )
             : analyser
-              ? "Analyseur choisi manuellement."
-              : "Pour analyser sur cette machine, CoreTrace doit télécharger son analyseur officiel ou utiliser un exécutable déjà installé."}
+              ? msg("Analyseur choisi manuellement.")
+              : msg(
+                  "Pour analyser sur cette machine, CoreTrace doit télécharger son analyseur officiel ou utiliser un exécutable déjà installé.",
+                )}
         </p>
         <div className="setting-row">
           <code className="path-value">
-            {analyser || "Aucun exécutable sélectionné"}
+            {analyser || msg("Aucun exécutable sélectionné")}
           </code>
           <button
             disabled={installing}
@@ -264,11 +299,11 @@ export function Settings({
                 .catch((e) => notify(errorMessage(e)))
             }
           >
-            Choisir ctrace
+            {msg("Choisir ctrace")}
           </button>
         </div>
         <p className="muted small">
-          Le choix est conservé d’une session à l’autre.
+          {msg("Le choix est conservé d’une session à l’autre.")}
         </p>
         {analyserInfo?.available &&
           (!analyserInfo.path ||
@@ -277,8 +312,10 @@ export function Settings({
                 analyserInfo.available.version)) && (
             <div className="setting-row">
               <span>
-                Version officielle {analyserInfo.available.version} ·{" "}
-                {downloadSize(analyserInfo.available.bytes)} · Aucun redémarrage
+                {msg("Version officielle ")}
+                {analyserInfo.available.version} ·{" "}
+                {downloadSize(analyserInfo.available.bytes)}
+                {msg(" · Aucun redémarrage")}
               </span>
               <button
                 disabled={installing}
@@ -291,8 +328,8 @@ export function Settings({
                 }}
               >
                 {analyserInfo.path
-                  ? "Mettre à jour"
-                  : "Télécharger l’analyseur"}
+                  ? msg("Mettre à jour")
+                  : msg("Télécharger l’analyseur")}
               </button>
             </div>
           )}
@@ -301,7 +338,7 @@ export function Settings({
           analyserInfo.available && (
             <div className="setting-row">
               <progress
-                aria-label="Téléchargement de l’analyseur"
+                aria-label={msg("Téléchargement de l’analyseur")}
                 value={analyserInfo.received}
                 max={analyserInfo.available.bytes}
               />
@@ -312,7 +349,7 @@ export function Settings({
                     .catch((e) => setInstallError(errorMessage(e)))
                 }
               >
-                Annuler le téléchargement
+                {msg("Annuler le téléchargement")}
               </button>
             </div>
           )}
@@ -340,15 +377,17 @@ export function Settings({
           [
             [
               "config",
-              "Configuration des outils",
-              "Choisir la configuration",
-              "Sans fichier, tous les outils statiques sont lancés.",
+              msg("Configuration des outils"),
+              msg("Choisir la configuration"),
+              msg("Sans fichier, tous les outils statiques sont lancés."),
             ],
             [
               "compileCommands",
-              "Compilation du projet",
-              "Choisir compile_commands.json",
-              "Sans sélection, CoreTrace cherche une base contenant le fichier, puis en génère une minimale.",
+              msg("Compilation du projet"),
+              msg("Choisir compile_commands.json"),
+              msg(
+                "Sans sélection, CoreTrace cherche une base contenant le fichier, puis en génère une minimale.",
+              ),
             ],
           ] as const
         ).map(([kind, label, button, hint]) => (
@@ -356,7 +395,7 @@ export function Settings({
             <div>
               <strong>{label}</strong>
               <p className="path-value">
-                {options[kind] || "Aucun fichier sélectionné"}
+                {options[kind] || msg("Aucun fichier sélectionné")}
               </p>
               <p className="muted small">{hint}</p>
             </div>
@@ -373,7 +412,7 @@ export function Settings({
               </button>
               {options[kind] && (
                 <button
-                  aria-label={`Retirer : ${label}`}
+                  aria-label={msg("Retirer : {0}", label)}
                   onClick={() =>
                     void desktop
                       .chooseAnalysisFile(kind, true)
@@ -381,7 +420,7 @@ export function Settings({
                       .catch((e) => notify(errorMessage(e)))
                   }
                 >
-                  Retirer
+                  {msg("Retirer")}
                 </button>
               )}
             </div>
@@ -392,12 +431,15 @@ export function Settings({
         <section className="panel">
           <div className="inline">
             <Users size={19} />
-            <h2>Membres de {cloud.org}</h2>
+            <h2>
+              {msg("Membres de ")}
+              {cloud.org}
+            </h2>
           </div>
           {memberError && <p className="error">{memberError}</p>}
           {members.map((member) => (
             <div className="setting-row" key={member.user_id}>
-              <code title="Identifiant du membre sur la plateforme">
+              <code title={msg("Identifiant du membre sur la plateforme")}>
                 {member.user_id}
               </code>
               <span className="badge">{roleLabel(member.role)}</span>
@@ -408,14 +450,15 @@ export function Settings({
       <section className="panel">
         <div className="inline">
           <Info size={19} />
-          <h2>À propos</h2>
+          <h2>{msg("À propos")}</h2>
         </div>
         <div className="setting-row">
           <div>
             <strong>CoreTrace {version}</strong>
             <p className="muted">
-              Distribué sous licence Apache 2.0. Inclut des composants open
-              source soumis à leurs propres licences.
+              {msg(
+                "Distribué sous licence Apache 2.0. Inclut des composants open source soumis à leurs propres licences.",
+              )}
             </p>
           </div>
           <button
@@ -423,7 +466,8 @@ export function Settings({
               void desktop.openNotices().catch((e) => notify(errorMessage(e)))
             }
           >
-            Licences open source <ArrowUpRight size={14} />
+            {msg("Licences open source ")}
+            <ArrowUpRight size={14} />
           </button>
         </div>
       </section>

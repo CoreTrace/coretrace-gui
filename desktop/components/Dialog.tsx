@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import {
   createContext,
   useCallback,
@@ -35,7 +36,7 @@ export function Dialog({
     >
       <header>
         <h2>{title}</h2>
-        <button className="icon" onClick={close} aria-label="Fermer">
+        <button className="icon" onClick={close} aria-label={msg("Fermer")}>
           <X size={18} />
         </button>
       </header>
@@ -62,7 +63,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     resolve: (answer: boolean | "alternative") => void;
   } | null>(null);
   const ask: Ask = useCallback(
-    (title, detail, action = "Continuer", alternative) =>
+    (title, detail, action = msg("Continuer"), alternative) =>
       new Promise((resolve) =>
         setRequest({ title, detail, action, alternative, resolve }),
       ),
@@ -79,7 +80,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         <Dialog title={request.title} close={() => finish(false)}>
           <p>{request.detail}</p>
           <footer>
-            <button onClick={() => finish(false)}>Annuler</button>
+            <button onClick={() => finish(false)}>{msg("Annuler")}</button>
             {request.alternative && (
               <button onClick={() => finish("alternative")}>
                 {request.alternative}

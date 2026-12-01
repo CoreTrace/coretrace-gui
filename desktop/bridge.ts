@@ -1,3 +1,4 @@
+import { msg } from "./i18n";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { translateError } from "./errors";
 import type {
@@ -32,7 +33,7 @@ function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!native)
     return Promise.reject(
       new Error(
-        "Cette action nécessite l’application desktop. Lancez npm start.",
+        msg("Cette action nécessite l’application desktop. Lancez npm start."),
       ),
     );
   return invoke<T>(command, args);

@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import { QuoteDecision } from "../components/QuoteDecision";
 import { CircleCheck, CloudUpload, Loader2, XCircle } from "lucide-react";
 import {
@@ -55,11 +56,15 @@ export function CloudRun({
 
   return (
     <section className="panel">
-      <h2>Analyse dans le cloud{target ? ` · ${target}` : ""}</h2>
+      <h2>
+        {msg("Analyse dans le cloud")}
+        {target ? ` · ${target}` : ""}
+      </h2>
       {showStart && (
         <p className="muted">
-          Le dossier ouvert est envoyé à la plateforme et analysé avec vos CTU.
-          Rien n’est débité tant que vous n’avez pas accepté le devis.
+          {msg(
+            "Le dossier ouvert est envoyé à la plateforme et analysé avec vos CTU. Rien n’est débité tant que vous n’avez pas accepté le devis.",
+          )}
         </p>
       )}
 
@@ -70,7 +75,7 @@ export function CloudRun({
           onClick={() => void startRun()}
         >
           <CloudUpload size={15} />
-          {busy ? "Préparation…" : "Analyser dans le cloud"}
+          {busy ? msg("Préparation…") : msg("Analyser dans le cloud")}
         </button>
       )}
 
@@ -90,11 +95,11 @@ export function CloudRun({
         <div className="run-outcome">
           <span role="status">
             <CircleCheck size={18} aria-hidden="true" />
-            Analyse terminée.
+            {msg("Analyse terminée.")}
           </span>
           {openResult && (
             <button onClick={() => openResult(phase.job)}>
-              Voir le rapport
+              {msg("Voir le rapport")}
             </button>
           )}
         </div>
@@ -103,7 +108,9 @@ export function CloudRun({
         <p role="alert" className="error">
           {phase.phase === "failed" ? phase.reason : describe(phase)}
           {retryLocally && (
-            <button onClick={retryLocally}>Réessayer sur cette machine</button>
+            <button onClick={retryLocally}>
+              {msg("Réessayer sur cette machine")}
+            </button>
           )}
         </p>
       )}
@@ -112,7 +119,7 @@ export function CloudRun({
           {describe(phase)}
           {openResult && (
             <button onClick={() => openResult(phase.job)}>
-              Voir le statut
+              {msg("Voir le statut")}
             </button>
           )}
         </p>
@@ -122,7 +129,7 @@ export function CloudRun({
       {active(phase) && phase.phase !== "stop_requested" && (
         <button onClick={stop}>
           <XCircle size={15} />
-          Annuler
+          {msg("Annuler")}
         </button>
       )}
     </section>

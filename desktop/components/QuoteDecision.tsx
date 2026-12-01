@@ -1,3 +1,4 @@
+import { language, msg } from "../i18n";
 import { quoteDetails, type CloudRunModel } from "../useCloudRun";
 import type { CloudPhase } from "../types";
 
@@ -12,10 +13,13 @@ export function QuoteDecision({
     <div className="quote-decision">
       <div>
         <strong role="status">
-          Cette analyse coûtera {quote.ctu.toLocaleString("fr-FR")} CTU.
+          {msg(
+            "Cette analyse coûtera {0} CTU.",
+            quote.ctu.toLocaleString(language()),
+          )}
         </strong>
         <details>
-          <summary>Détails du devis</summary>
+          <summary>{msg("Détails du devis")}</summary>
           <p>{quoteDetails(quote)}</p>
         </details>
       </div>
@@ -25,10 +29,10 @@ export function QuoteDecision({
           disabled={run.busy}
           onClick={() => void run.approve(quote.job)}
         >
-          Confirmer le devis
+          {msg("Confirmer le devis")}
         </button>
         <button disabled={run.busy} onClick={() => void run.cancel(quote.job)}>
-          Refuser
+          {msg("Refuser")}
         </button>
       </div>
     </div>

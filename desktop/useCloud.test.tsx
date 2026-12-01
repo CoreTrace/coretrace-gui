@@ -194,6 +194,7 @@ it("refreshes organization resources once when a linked identity is accepted", a
     "installations",
     "jobs",
     "limits",
+    "plans",
     "tools",
   ]);
 });
@@ -255,6 +256,7 @@ it.each(["account", "server"] as const)(
       "jobs",
       "limits",
       "me",
+      "plans",
       "tools",
     ]);
     await act(async () => {

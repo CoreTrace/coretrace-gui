@@ -1,4 +1,4 @@
-import { parseFindings } from "./model";
+import { parseFindings } from "./parseFindings";
 import type { ParseRequest, ParseResponse } from "./reportParser";
 
 self.onmessage = ({ data }: MessageEvent<ParseRequest>) => {

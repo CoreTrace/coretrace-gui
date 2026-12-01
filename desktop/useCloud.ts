@@ -1,3 +1,4 @@
+import { msg } from "./i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktop, errorMessage } from "./bridge";
 import type {
@@ -273,7 +274,7 @@ export function useCloud() {
     identityError,
     ...resources
       .filter((key) => key !== "plans" && states[key]?.error)
-      .map((key) => names[key] + " · " + states[key]?.error),
+      .map((key) => msg(names[key]) + " · " + states[key]?.error),
   ]
     .filter(Boolean)
     .join(" · ");

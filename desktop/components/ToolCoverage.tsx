@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import { useState, useEffect, useSyncExternalStore } from "react";
 import { desktop, errorMessage, native } from "../bridge";
 import type { ToolStatus } from "../types";
@@ -23,7 +24,8 @@ function probe(key: string) {
   const pending = desktop
     .probeTools()
     .then((rows) => {
-      if (!rows.length) throw new Error("Aucun outil n’a pu être vérifié.");
+      if (!rows.length)
+        throw new Error(msg("Aucun outil n’a pu être vérifié."));
       return rows;
     })
     .catch((e) => {
@@ -59,16 +61,17 @@ export function ToolCoverage({ analyser }: { analyser: string }) {
   if (error)
     return (
       <p role="alert">
-        Couverture des outils indisponible. {error}{" "}
+        {msg("Couverture des outils indisponible. ")}
+        {error}{" "}
         <button onClick={() => setAttempt((n) => n + 1)}>
-          Revérifier les outils
+          {msg("Revérifier les outils")}
         </button>
       </p>
     );
   return (
     <p className="muted small tool-probe" role="status">
       {coverage === null ? (
-        "Vérification des outils locaux…"
+        msg("Vérification des outils locaux…")
       ) : (
         <>
           {coverage.map((tool) => (
@@ -77,9 +80,11 @@ export function ToolCoverage({ analyser }: { analyser: string }) {
             </span>
           ))}
           {coverage.some((tool) => !tool.found) ? (
-            <span>— les outils absents ne produisent aucun résultat.</span>
+            <span>
+              {msg("— les outils absents ne produisent aucun résultat.")}
+            </span>
           ) : (
-            <span>Tous les outils vérifiés sont disponibles.</span>
+            <span>{msg("Tous les outils vérifiés sont disponibles.")}</span>
           )}
         </>
       )}

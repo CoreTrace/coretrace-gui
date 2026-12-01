@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import { useEffect, useMemo, useState } from "react";
 import { desktop } from "../bridge";
 import { defaultTools, languagesOf, planFor } from "../cloudTools";
@@ -140,7 +141,7 @@ export function CloudToolPicker({
   if (tools.length === 0) return null;
   return (
     <fieldset className="tool-picker" disabled={disabled}>
-      <legend>Outils</legend>
+      <legend>{msg("Outils")}</legend>
       {tools.map((tool) => (
         <label key={tool.id} className="checkbox">
           <input
@@ -161,7 +162,7 @@ export function CloudToolPicker({
       ))}
       {selection.edited && selection.selected.length === 0 && (
         <p className="muted small">
-          Choisissez au moins un outil pour lancer l’analyse.
+          {msg("Choisissez au moins un outil pour lancer l’analyse.")}
         </p>
       )}
     </fieldset>
@@ -174,6 +175,10 @@ function locked(entitlement: string, plans: readonly Plan[]): string {
   const plan = planFor(entitlement, plans);
   // The platform names plans as ids ("pro"); the reader reads them as names.
   return plan
-    ? `Inclus dans l’offre ${plan.charAt(0).toUpperCase()}${plan.slice(1)}`
-    : "Non inclus dans votre offre";
+    ? msg(
+        "Inclus dans l’offre {0}{1}",
+        plan.charAt(0).toUpperCase(),
+        plan.slice(1),
+      )
+    : msg("Non inclus dans votre offre");
 }
