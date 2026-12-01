@@ -197,3 +197,74 @@ it("refreshes organization resources once when a linked identity is accepted", a
     "tools",
   ]);
 });
+
+it.each(["account", "server"] as const)(
+  "refetches exactly once when the %s changes under the same org slug",
+  async (change) => {
+    let phase = 0;
+    let finish!: (jobs: Job[]) => void;
+    let old!: (jobs: Job[]) => void;
+    const oldJobs = new Promise<Job[]>((resolve) => {
+      old = resolve;
+    });
+    const oldJobsRequests = vi.fn();
+    const nextJobs = new Promise<Job[]>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(desktop.status).mockImplementation(async () => ({
+      signedIn: true,
+      baseUrl:
+        change === "server" && phase
+          ? "https://new.invalid/v1"
+          : "https://test.invalid/v1",
+    }));
+    const read = vi
+      .mocked(desktop.readCloud)
+      .mockImplementation(async (resource) => {
+        if (resource === "me") {
+          return {
+            ...identity(),
+            user_id: change === "account" && phase ? "second" : "first",
+          };
+        }
+        if (resource === "jobs") {
+          if (phase) return nextJobs;
+          oldJobsRequests();
+          if (oldJobsRequests.mock.calls.length > 1) return oldJobs;
+          return [{ id: "original", created_at: "2026-01-01" }];
+        }
+        return [];
+      });
+    const { result } = renderHook(useCloud);
+    await waitFor(() => expect(result.current.jobs[0]?.id).toBe("original"));
+    expect(result.current.states.repositories?.ready).toBe(true);
+    let outstanding!: Promise<void>;
+    act(() => {
+      outstanding = result.current.refresh(["jobs"]);
+    });
+    const oldScope = result.current.scope;
+    phase = 1;
+    read.mockClear();
+    await act(() => result.current.reconnect());
+    expect(result.current.org).toBe("alpha");
+    expect(result.current.scope).not.toBe(oldScope);
+    expect(result.current.jobs).toEqual([]);
+    expect(result.current.states.jobs?.loading).toBe(true);
+    expect(read.mock.calls.map(([resource]) => resource).sort()).toEqual([
+      "installations",
+      "jobs",
+      "limits",
+      "me",
+      "tools",
+    ]);
+    await act(async () => {
+      old([{ id: "late-original" } as Job]);
+      await outstanding;
+    });
+    expect(result.current.jobs).toEqual([]);
+    await act(async () =>
+      finish([{ id: "current", created_at: "2026-01-01" } as Job]),
+    );
+    expect(result.current.jobs[0]?.id).toBe("current");
+  },
+);

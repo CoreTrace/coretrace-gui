@@ -25,10 +25,21 @@ const names: Record<Resource, string> = {
 export type ResourceState = { loading: boolean; error: string; ready: boolean };
 type States = Partial<Record<Resource, ResourceState>>;
 
+const accountKey = (baseUrl: string, identity: Me | null) =>
+  identity
+    ? JSON.stringify([
+        baseUrl,
+        identity.principal.kind,
+        identity.user_id ?? identity.email ?? identity.principal.name ?? "",
+      ])
+    : "";
+
 export function useCloud() {
   const [me, setMe] = useState<Me | null>(null);
   const [org, setOrgState] = useState("");
   const orgRef = useRef("");
+  const accountRef = useRef("");
+  const [account, setAccount] = useState("");
   const signedIn = me !== null;
   const [data, setData] = useState<Data>(empty);
   const [states, setStates] = useState<States>({});
@@ -42,14 +53,32 @@ export function useCloud() {
     repositories: 0,
     tools: 0,
   });
-  const setOrg = useCallback((next: string) => {
-    if (orgRef.current === next) return;
-    orgRef.current = next;
+  const resetResources = useCallback(() => {
     epoch.current++;
     setData(empty());
     setStates({});
-    setOrgState(next);
   }, []);
+  const setIdentity = useCallback(
+    (base: string, identity: Me | null) => {
+      const next = accountKey(base, identity);
+      if (accountRef.current !== next) {
+        accountRef.current = next;
+        resetResources();
+        setAccount(next);
+      }
+      setMe(identity);
+    },
+    [resetResources],
+  );
+  const setOrg = useCallback(
+    (next: string) => {
+      if (orgRef.current === next) return;
+      orgRef.current = next;
+      resetResources();
+      setOrgState(next);
+    },
+    [resetResources],
+  );
   const reconnect = useCallback(async () => {
     const request = ++identityEpoch.current;
     try {
@@ -60,7 +89,7 @@ export function useCloud() {
       if (request !== identityEpoch.current) return null;
       setIdentityError("");
       setBaseUrl(status.baseUrl);
-      setMe(identity);
+      setIdentity(status.baseUrl, identity);
       setOrg(
         identity?.orgs.some((o) => o.slug === orgRef.current)
           ? orgRef.current
@@ -71,7 +100,7 @@ export function useCloud() {
       if (request === identityEpoch.current) setIdentityError(errorMessage(e));
       throw e;
     }
-  }, [setOrg]);
+  }, [setOrg, setIdentity]);
   useEffect(() => {
     void reconnect().catch(() => {});
     return () => {
@@ -80,7 +109,13 @@ export function useCloud() {
   }, [reconnect]);
   const refresh = useCallback(
     async (requested: Resource[] = resources) => {
-      if (!signedIn || !org || orgRef.current !== org) return;
+      if (
+        !signedIn ||
+        !org ||
+        orgRef.current !== org ||
+        accountRef.current !== account
+      )
+        return;
       const generation = epoch.current;
       await Promise.all(
         requested.map(async (key) => {
@@ -142,7 +177,7 @@ export function useCloud() {
                   }
                 }),
               );
-              setState(false, failures.join(" · "));
+              setState(false, failures.join(" · "), failures.length === 0);
             } else {
               if (key === "jobs") {
                 const jobs = await desktop.readCloud<Job[]>("jobs", org);
@@ -170,7 +205,7 @@ export function useCloud() {
         }),
       );
     },
-    [signedIn, org],
+    [signedIn, org, account],
   );
   useEffect(() => {
     void refresh();
@@ -180,8 +215,8 @@ export function useCloud() {
   }, [refresh]);
   const acceptGitHubLink = (identity: Me) => {
     identityEpoch.current++;
-    setMe(identity);
     const previous = orgRef.current;
+    setIdentity(baseUrl, identity);
     if (identity.orgs.some(({ slug }) => slug === previous)) {
       void refresh();
     } else {
@@ -207,12 +242,9 @@ export function useCloud() {
   };
   const signOut = async () => {
     identityEpoch.current++;
-    epoch.current++;
-    setMe(null);
+    setIdentity(baseUrl, null);
     setOrg("");
     setIdentityError("");
-    setData(empty());
-    setStates({});
     await desktop.logout();
   };
   const error = [
@@ -227,6 +259,7 @@ export function useCloud() {
     me,
     org,
     setOrg,
+    scope: JSON.stringify([account, org]),
     ...data,
     loading: resources.some((key) => states[key]?.loading),
     states,

@@ -199,12 +199,7 @@ export default function App() {
     setClone(name);
   };
   const [clone, setClone] = useState<string | null>(null);
-  const cloudScope = JSON.stringify([
-    cloud.baseUrl,
-    cloud.me?.user_id,
-    cloud.me?.email,
-    cloud.org,
-  ]);
+  const cloudScope = cloud.scope;
   const activeCloudScope = useRef(cloudScope);
   activeCloudScope.current = cloudScope;
   const [selection, setSelection] = useState<{
@@ -214,7 +209,13 @@ export default function App() {
   const selectedJob = selection?.scope === cloudScope ? selection.job : null;
   const setSelectedJob = (job: Job | null) =>
     setSelection(job ? { scope: cloudScope, job } : null);
-  const [draftRepo, setDraftRepo] = useState<Repository | null>(null);
+  const [repoDraft, setRepoDraft] = useState<{
+    scope: string;
+    repo: Repository;
+  } | null>(null);
+  const draftRepo = repoDraft?.scope === cloudScope ? repoDraft.repo : null;
+  const setDraftRepo = (repo: Repository | null) =>
+    setRepoDraft(repo ? { scope: cloudScope, repo } : null);
   const [analyser, setAnalyser] = useState("");
   const [restoring, setRestoring] = useState(native);
   const [analyserInfo, setAnalyserInfo] = useState<AnalyserStatus | null>(null);
@@ -230,10 +231,10 @@ export default function App() {
   } | null>(null);
   const [cloudTarget, setCloudTarget] = useState<{
     workspace: Workspace;
-    org: string;
+    scope: string;
   } | null>(null);
   const visibleCloudTarget =
-    cloudTarget?.org === cloud.org ? cloudTarget.workspace : undefined;
+    cloudTarget?.scope === cloudScope ? cloudTarget.workspace : undefined;
   const [cloudStartFailed, setCloudStartFailed] = useState(false);
   const refreshAnalyser = async () => {
     try {
@@ -330,7 +331,7 @@ export default function App() {
     onFinished: (job) => {
       if (cloudTarget)
         uploadedJobs.current.set(
-          `${cloudTarget.org}/${job}`,
+          `${cloudTarget.scope}/${job}`,
           cloudTarget.workspace,
         );
       setFinishedJob(job);
@@ -571,7 +572,7 @@ export default function App() {
       setLaunch(null);
       setPage("analyses");
       if (mode === "cloud") {
-        setCloudTarget({ workspace: target, org });
+        setCloudTarget({ workspace: target, scope: cloudScope });
         setCloudStartFailed(false);
         if (!(await cloudRun.start(target.id, org))) setCloudStartFailed(true);
         return;
@@ -1053,7 +1054,7 @@ export default function App() {
               }
               uploadedSource={
                 selectedJob
-                  ? uploadedJobs.current.get(`${cloud.org}/${selectedJob.id}`)
+                  ? uploadedJobs.current.get(`${cloudScope}/${selectedJob.id}`)
                   : undefined
               }
               local={local}
