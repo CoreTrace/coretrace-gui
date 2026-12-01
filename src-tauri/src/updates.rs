@@ -1,41 +1,93 @@
-use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-use tauri_plugin_updater::UpdaterExt;
+use serde::Serialize;
+use std::sync::Mutex;
+use tauri::{ipc::Channel, AppHandle, State};
+use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// Checks the latest GitHub release once at startup and offers to install it.
-/// A failed check is only logged: being offline must not stop the app.
-/// Debug builds skip it, so `npm start` never replaces itself with a release.
-pub async fn check(app: AppHandle) {
+#[derive(Default)]
+pub struct DesktopUpdate(Mutex<Option<(Update, Option<Vec<u8>>)>>);
+
+#[tauri::command]
+pub async fn check_desktop_update(
+    app: AppHandle,
+    state: State<'_, DesktopUpdate>,
+) -> Result<Option<String>, String> {
     if cfg!(debug_assertions) {
-        return;
+        return Ok(None);
     }
-    if let Err(e) = offer(&app).await {
-        eprintln!("update check failed: {e}");
-    }
+    let Some(update) = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let version = update.version.clone();
+    *state.0.lock().map_err(|e| e.to_string())? = Some((update, None));
+    Ok(Some(version))
 }
 
-async fn offer(app: &AppHandle) -> tauri_plugin_updater::Result<()> {
-    let Some(update) = app.updater()?.check().await? else {
-        return Ok(());
-    };
-    let (answer, accepted) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(format!(
-            "CoreTrace {} est disponible (version installée : {}).\n\n\
-             Télécharger et installer cette mise à jour ? L’application redémarrera.",
-            update.version, update.current_version
-        ))
-        .title("Mise à jour disponible")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Mettre à jour".into(),
-            "Plus tard".into(),
-        ))
-        .show(move |ok| {
-            let _ = answer.send(ok);
-        });
-    if !accepted.await.unwrap_or(false) {
-        return Ok(());
+#[derive(Clone, Serialize)]
+pub struct Progress {
+    received: u64,
+    total: Option<u64>,
+}
+
+#[tauri::command]
+pub async fn download_desktop_update(
+    state: State<'_, DesktopUpdate>,
+    version: String,
+    progress: Channel<Progress>,
+) -> Result<(), String> {
+    let update = state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .filter(|(u, _)| u.version == version)
+        .map(|(u, _)| u.clone())
+        .ok_or("La mise à jour demandée est indisponible.")?;
+    let mut received = 0;
+    let mut last = std::time::Instant::now();
+    let bytes = update
+        .download(
+            |size, total| {
+                received += size as u64;
+                if last.elapsed().as_millis() >= 100 || total == Some(received) {
+                    let _ = progress.send(Progress { received, total });
+                    last = std::time::Instant::now();
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut pending = state.0.lock().map_err(|e| e.to_string())?;
+    let (_, staged) = pending
+        .as_mut()
+        .filter(|(u, _)| u.version == version)
+        .ok_or("La mise à jour demandée est indisponible.")?;
+    *staged = Some(bytes);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn install_desktop_update(
+    app: AppHandle,
+    state: State<'_, DesktopUpdate>,
+    version: String,
+) -> Result<(), String> {
+    {
+        let pending = state.0.lock().map_err(|e| e.to_string())?;
+        let (update, Some(bytes)) = pending
+            .as_ref()
+            .filter(|(u, _)| u.version == version)
+            .ok_or("Téléchargez la mise à jour avant de redémarrer.")?
+        else {
+            return Err("Téléchargez la mise à jour avant de redémarrer.".into());
+        };
+        update.install(bytes).map_err(|e| e.to_string())?;
     }
-    update.download_and_install(|_, _| {}, || {}).await?;
-    app.restart();
+    app.restart()
 }

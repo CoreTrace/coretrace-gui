@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { translateError } from "./errors";
 import type {
   CloudPhase,
@@ -35,6 +35,17 @@ function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   return invoke<T>(command, args);
 }
 export const desktop = {
+  checkUpdate: () => call<string | null>("check_desktop_update"),
+  downloadUpdate: (
+    version: string,
+    receive: (value: { received: number; total: number | null }) => void,
+  ) => {
+    const progress = new Channel<{ received: number; total: number | null }>();
+    progress.onmessage = receive;
+    return call<void>("download_desktop_update", { version, progress });
+  },
+  installUpdate: (version: string) =>
+    call<void>("install_desktop_update", { version }),
   chooseWorkspace: () => call<Workspace | null>("choose_workspace"),
   /** Starts a cloud run on the open folder; it stops at the quote. */
   startCloudRun: (workspaceId: string, org: string, tools: string[] = []) =>
@@ -55,8 +66,9 @@ export const desktop = {
   closeWorkspace: (id: string) => call<Workspace[]>("close_workspace", { id }),
   /** Where clones are kept, for Settings to show. */
   cloneLocation: () => call<string>("clone_location"),
-  cloneRepository: (repository: string) =>
-    call<Workspace | null>("clone_repository", { repository }),
+  cloneRepository: (repository: string, existingOnly = false) =>
+    call<Workspace | null>("clone_repository", { repository, existingOnly }),
+  cancelClone: () => call<void>("cancel_clone"),
   files: (workspaceId: string, path = "") =>
     call<FileEntry[]>("list_files", { workspaceId, path }),
   read: (workspaceId: string, path: string) =>
@@ -91,6 +103,9 @@ export const desktop = {
   /** Repositories already cloned here, as owner/name. */
   clonedRepositories: () => call<string[]>("cloned_repositories"),
   /** Build files at the folder's root, for a tool-failure report. */
+  supportOs: () => call<string>("support_os"),
+  supportChooseFile: (workspaceId: string) =>
+    call<string | null>("support_choose_file", { workspaceId }),
   supportCandidates: (workspaceId: string) =>
     call<{ name: string; bytes: number }[]>("support_candidates", {
       workspaceId,

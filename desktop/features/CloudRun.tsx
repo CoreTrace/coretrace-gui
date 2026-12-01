@@ -77,7 +77,7 @@ export function CloudRun({
       )}
 
       {active(phase) && phase.phase !== "running" && (
-        <p role="status">
+        <p>
           <Loader2 size={14} className="spin" /> {describe(phase, seconds)}
         </p>
       )}
@@ -102,7 +102,7 @@ export function CloudRun({
       )}
 
       {phase.phase === "running" && (
-        <p role="status">
+        <p>
           <Loader2 size={14} className="spin" />{" "}
           {describe(phase, seconds, typical)}
           {typical !== undefined && (

@@ -61,6 +61,60 @@ it("keeps successful sections while reporting a failed resource", async () => {
   expect(result.current.jobs[0]?.id).toBe("job");
   expect(result.current.limits).toBeNull();
 });
+it("recovers identity after an offline launch using Retry", async () => {
+  vi.mocked(desktop.status).mockRejectedValueOnce(new Error("offline"));
+  vi.mocked(desktop.readCloud).mockImplementation(async (resource) =>
+    resource === "me" ? identity() : [],
+  );
+  const { result } = renderHook(useCloud);
+  await waitFor(() => expect(result.current.error).toContain("offline"));
+  await act(() => result.current.retry());
+  await waitFor(() => expect(result.current.org).toBe("alpha"));
+  expect(result.current.error).toBe("");
+});
+
+it("publishes fast resources and preserves last-known installation rows on partial failure", async () => {
+  let finish!: (value: unknown) => void;
+  let fail = false;
+  const read = vi
+    .mocked(desktop.readCloud)
+    .mockImplementation(async (resource, _org, id) => {
+      if (resource === "me") return identity();
+      if (resource === "limits")
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      if (resource === "installations")
+        return ["one", "two"].map((id) => ({
+          id,
+          provider: "github",
+          provider_host: "github.com",
+        }));
+      if (resource === "repositories") {
+        if (id === "two" && fail) throw new Error("Unreachable");
+        return [{ id, full_name: "org/" + id }];
+      }
+      return [];
+    });
+  const { result } = renderHook(useCloud);
+  await waitFor(() => expect(result.current.repositories).toHaveLength(2));
+  expect(result.current.states.limits?.loading).toBe(true);
+  await act(async () => finish({ remaining_budget_ctu: 100 }));
+  fail = true;
+  await act(() => result.current.refresh(["repositories"]));
+  expect(result.current.repositories).toHaveLength(2);
+  expect(result.current.states.repositories?.error).toContain("Unreachable");
+  read.mockClear();
+  fail = false;
+  await act(() => result.current.retry());
+  expect(read.mock.calls.map((args) => args[0])).toEqual([
+    "installations",
+    "repositories",
+    "repositories",
+  ]);
+  expect(result.current.error).toBe("");
+});
+
 it("clears account data even if remote sign-out fails", async () => {
   vi.mocked(desktop.readCloud).mockImplementation(async (resource) =>
     resource === "me" ? identity() : [],

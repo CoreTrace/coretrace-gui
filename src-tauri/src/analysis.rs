@@ -162,20 +162,25 @@ pub async fn probe_tools() -> Vec<ToolStatus> {
         )
     }
     let locate = if cfg!(windows) { "where.exe" } else { "which" };
-    let mut statuses = Vec::new();
-    for tool in ["cppcheck", "tscancode", "ikos"] {
-        statuses.push(ToolStatus {
-            name: tool.into(),
-            found: found(locate, &[tool]).await,
-        });
-    }
-    // pip installs flawfinder as a module; that is how ctrace looks for it.
     let python = if cfg!(windows) { "python" } else { "python3" };
-    statuses.push(ToolStatus {
-        name: "flawfinder".into(),
-        found: found(python, &["-m", "flawfinder", "--version"]).await,
-    });
-    statuses
+    let (cppcheck, tscancode, ikos, flawfinder) = tokio::join!(
+        found(locate, &["cppcheck"]),
+        found(locate, &["tscancode"]),
+        found(locate, &["ikos"]),
+        found(python, &["-m", "flawfinder", "--version"])
+    );
+    [
+        ("cppcheck", cppcheck),
+        ("tscancode", tscancode),
+        ("ikos", ikos),
+        ("flawfinder", flawfinder),
+    ]
+    .into_iter()
+    .map(|(name, found)| ToolStatus {
+        name: name.into(),
+        found,
+    })
+    .collect()
 }
 
 #[tauri::command]
@@ -438,7 +443,7 @@ pub async fn analyse_local(
     Ok(view)
 }
 
-async fn stop_process(child: &mut tokio::process::Child) -> Result<(), String> {
+pub(crate) async fn stop_process(child: &mut tokio::process::Child) -> Result<(), String> {
     if child.try_wait().map_err(|e| e.to_string())?.is_some() {
         return Ok(());
     }

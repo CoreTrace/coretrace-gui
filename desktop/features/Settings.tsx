@@ -14,10 +14,11 @@ import {
   type AnalysisOptions,
   type AnalyserStatus,
 } from "../bridge";
+import { ToolCoverage, invalidateCoverage } from "../components/ToolCoverage";
 import { downloadSize } from "../launch";
 import type { CloudModel } from "../useCloud";
 import { roleLabel } from "../model";
-import type { Member, ToolStatus } from "../types";
+import type { Me, Member, ToolStatus } from "../types";
 import { version } from "../../package.json";
 export function Settings({
   cloud,
@@ -45,49 +46,51 @@ export function Settings({
   const githubConnected =
     cloud.me?.identities?.includes("https://github.com") ?? false;
 
-  /**
-   * GitHub's consent screen cannot be hosted here, and the platform binds the
-   * flow to the signed-in session, so it finishes in the browser. Poll the
-   * identity afterwards rather than asking the user to come back and refresh.
-   */
-  async function connectGitHub() {
-    setConnectingGitHub(true);
-    try {
-      await desktop.connectGitHub();
-      for (let attempt = 0; attempt < 60; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        const identity = await cloud.reconnect();
-        if (identity?.identities?.includes("https://github.com")) return;
-        if (!identity) return;
-      }
-      notify(
-        "La connexion GitHub n’a pas été confirmée. Vérifiez votre navigateur puis réessayez.",
-      );
-    } catch (e) {
-      notify(errorMessage(e));
-    } finally {
-      setConnectingGitHub(false);
-    }
-  }
-  const [memberError, setMemberError] = useState("");
-  // Which of the tools ctrace calls are actually here. A run that finds
-  // nothing because three tools are missing looks exactly like a clean file.
-  const [tools, setTools] = useState<ToolStatus[] | null>(null);
+  const [linkError, setLinkError] = useState("");
   useEffect(() => {
-    if (!native) return;
-    let live = true;
-    void desktop
-      .probeTools()
-      .then((found) => {
-        if (live) setTools(found);
-      })
-      .catch(() => {
-        if (live) setTools(null);
-      });
-    return () => {
-      live = false;
+    if (!connectingGitHub || !cloud.me || githubConnected) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let attempts = 0;
+    const fail = (error: unknown) => {
+      if (!active) return;
+      setLinkError(errorMessage(error));
+      setConnectingGitHub(false);
     };
-  }, [analyser]);
+    const poll = async () => {
+      try {
+        const identity = await desktop.readCloud<Me>("me");
+        if (!active) return;
+        if (identity.identities?.includes("https://github.com")) {
+          await cloud.reconnect();
+          if (active) setConnectingGitHub(false);
+        } else if (++attempts >= 60) {
+          fail(
+            "La connexion GitHub n’a pas été confirmée. Vérifiez votre navigateur puis réessayez.",
+          );
+        } else timer = setTimeout(poll, 2000);
+      } catch (e) {
+        fail(e);
+      }
+    };
+    void desktop
+      .connectGitHub()
+      .then(() => {
+        if (active) timer = setTimeout(poll, 2000);
+      })
+      .catch(fail);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [connectingGitHub, !!cloud.me, githubConnected, cloud.reconnect]);
+  const [memberError, setMemberError] = useState("");
+  const [configRevision, setConfigRevision] = useState(0);
+  const changedOptions = (next: AnalysisOptions) => {
+    invalidateCoverage();
+    setConfigRevision((n) => n + 1);
+    setOptions(next);
+  };
   const [options, setOptions] = useState<AnalysisOptions>({
     config: null,
     compileCommands: null,
@@ -178,7 +181,10 @@ export function Settings({
               <button
                 className="pill"
                 disabled={connectingGitHub}
-                onClick={() => void connectGitHub()}
+                onClick={() => {
+                  setLinkError("");
+                  setConnectingGitHub(true);
+                }}
               >
                 <Github size={15} />
                 {connectingGitHub
@@ -187,6 +193,16 @@ export function Settings({
               </button>
             )}
           </div>
+        )}
+        {connectingGitHub && !githubConnected && (
+          <button onClick={() => setConnectingGitHub(false)}>
+            Annuler la connexion GitHub
+          </button>
+        )}
+        {linkError && (
+          <p className="error" role="alert">
+            {linkError}
+          </p>
         )}
         <p className="muted small">
           Plateforme : {cloud.baseUrl || "Chargement…"}
@@ -296,18 +312,10 @@ export function Settings({
             {installError}
           </p>
         )}
-        {tools && (
-          <p className="muted small tool-probe" role="status">
-            {tools.map((tool) => (
-              <span key={tool.name} className={tool.found ? "found" : "absent"}>
-                {tool.found ? "✓" : "✗"} {tool.name}
-              </span>
-            ))}
-            {tools.some((tool) => !tool.found) && (
-              <span>— les outils absents ne produisent aucun résultat.</span>
-            )}
-          </p>
-        )}
+        <ToolCoverage
+          analyser={analyser}
+          config={configRevision ? String(configRevision) : ""}
+        />
         {(
           [
             [
@@ -337,7 +345,7 @@ export function Settings({
                 onClick={() =>
                   void desktop
                     .chooseAnalysisFile(kind)
-                    .then(setOptions)
+                    .then(changedOptions)
                     .catch((e) => notify(errorMessage(e)))
                 }
               >
@@ -349,7 +357,7 @@ export function Settings({
                   onClick={() =>
                     void desktop
                       .chooseAnalysisFile(kind, true)
-                      .then(setOptions)
+                      .then(changedOptions)
                       .catch((e) => notify(errorMessage(e)))
                   }
                 >

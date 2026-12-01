@@ -1,8 +1,11 @@
 use crate::workspace::{activate, Workspace, WorkspaceState};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::Manager;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::oneshot;
 
 /// Where clones are kept. Choosing a folder for every clone was a decision the
 /// user had no basis to make; CoreTrace keeps them together instead, and
@@ -35,7 +38,7 @@ pub fn clone_location(app: tauri::AppHandle) -> Result<String, String> {
 /// Repositories already cloned, as "owner/name". A card can then say "open"
 /// rather than "clone" for a copy that is already on this machine.
 #[tauri::command]
-pub fn cloned_repositories(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+pub async fn cloned_repositories(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     let root = clone_root(&app)?;
     let mut found = Vec::new();
     let Ok(owners) = std::fs::read_dir(&root) else {
@@ -46,11 +49,16 @@ pub fn cloned_repositories(app: tauri::AppHandle) -> Result<Vec<String>, String>
             continue;
         };
         for repo in repos.flatten().filter(|e| e.path().join(".git").is_dir()) {
-            found.push(format!(
+            let full_name = format!(
                 "{}/{}",
                 owner.file_name().to_string_lossy(),
                 repo.file_name().to_string_lossy()
-            ));
+            );
+            if let Ok((url, _, _)) = repository_url(&full_name) {
+                if matches_clone(&repo.path(), &url).await {
+                    found.push(full_name);
+                }
+            }
         }
     }
     found.sort();
@@ -79,11 +87,46 @@ pub fn repository_url(value: &str) -> Result<(String, String, String), String> {
         parts[1].into(),
     ))
 }
+#[derive(Default)]
+pub struct CloneState(Mutex<Option<oneshot::Sender<()>>>);
+
+#[tauri::command]
+pub fn cancel_clone(state: tauri::State<'_, CloneState>) -> Result<(), String> {
+    if let Some(cancel) = state.0.lock().map_err(|e| e.to_string())?.take() {
+        let _ = cancel.send(());
+    }
+    Ok(())
+}
+
+async fn matches_clone(path: &Path, url: &str) -> bool {
+    if !path.join(".git").is_dir() {
+        return false;
+    }
+    let mut git = Command::new("git");
+    #[cfg(windows)]
+    git.creation_flags(0x08000000);
+    let Ok(result) = git
+        .current_dir(path)
+        .args(["config", "--local", "--get", "remote.origin.url"])
+        .output()
+        .await
+    else {
+        return false;
+    };
+    result.status.success()
+        && String::from_utf8_lossy(&result.stdout)
+            .trim()
+            .trim_end_matches(".git")
+            .eq_ignore_ascii_case(url.trim_end_matches(".git"))
+}
+
 #[tauri::command]
 pub async fn clone_repository(
     app: tauri::AppHandle,
     state: tauri::State<'_, WorkspaceState>,
     repository: String,
+    existing_only: Option<bool>,
+    clones: tauri::State<'_, CloneState>,
 ) -> Result<Option<Workspace>, String> {
     let (url, owner, name) = repository_url(&repository)?;
     let parent = clone_root(&app)?.join(owner);
@@ -92,11 +135,31 @@ pub async fn clone_repository(
     let parent = plain(parent.canonicalize().map_err(|e| e.to_string())?);
     let destination = parent.join(name);
     if destination.exists() {
-        // Already cloned here: open it rather than refusing, which is what the
-        // user asking to clone it again wants.
+        if !matches_clone(&destination, &url).await {
+            return Err(format!(
+                "Le dossier {} ne correspond pas à ce dépôt. Déplacez-le avant de réessayer.",
+                destination.display()
+            ));
+        }
         let workspace = activate(&state, destination)?;
         crate::workspace::remember(&app, &state);
         return Ok(Some(workspace));
+    }
+    if existing_only == Some(true) {
+        return Err("La copie locale est introuvable. Actualisez la liste des dépôts.".into());
+    }
+    let staged = tempfile::Builder::new()
+        .prefix(".clonage-")
+        .tempdir_in(&parent)
+        .map_err(|e| e.to_string())?;
+    let checkout = staged.path().join("checkout");
+    let (cancel, stopped) = oneshot::channel();
+    {
+        let mut active = clones.0.lock().map_err(|e| e.to_string())?;
+        if active.as_ref().is_some_and(|sender| !sender.is_closed()) {
+            return Err("Un clonage est déjà en cours.".into());
+        }
+        *active = Some(cancel);
     }
     let mut command = Command::new("git");
     command
@@ -109,22 +172,54 @@ pub async fn clone_repository(
             "--",
             &url,
         ])
-        .arg(&destination)
+        .arg(&checkout)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .current_dir(&parent)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let output = tokio::time::timeout(Duration::from_secs(300), command.output())
-        .await
-        .map_err(|_| {
-            "Clone timed out. An incomplete folder may remain; inspect it before retrying."
-        })?
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
+        .spawn()
         .map_err(|e| format!("Git is required: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("Git clone failed. For private repositories, sign in with Git Credential Manager or gh auth setup-git first. {}", String::from_utf8_lossy(&output.stderr)));
+    let mut stderr = child.stderr.take().ok_or("Missing Git stderr")?;
+    let read = tokio::spawn(async move {
+        let mut buffer = [0; 4096];
+        let mut tail = Vec::new();
+        while let Ok(n) = stderr.read(&mut buffer).await {
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&buffer[..n]);
+            if tail.len() > 8192 {
+                tail.drain(..tail.len() - 8192);
+            }
+        }
+        String::from_utf8_lossy(&tail).into_owned()
+    });
+    let outcome = tokio::select! {
+        _ = stopped => Err("Clonage annulé."),
+        _ = tokio::time::sleep(Duration::from_secs(300)) => Err("Le clonage a expiré. Réessayez."),
+        status = child.wait() => Ok(status.map_err(|e| e.to_string())?),
+    };
+    let status = match outcome {
+        Ok(status) => status,
+        Err(reason) => {
+            crate::analysis::stop_process(&mut child).await?;
+            let _ = child.wait().await;
+            read.abort();
+            return Err(reason.into());
+        }
+    };
+    let message = read.await.unwrap_or_default();
+    if !status.success() {
+        return Err(format!("Git clone failed. For private repositories, sign in with Git Credential Manager or gh auth setup-git first. {message}"));
     }
+    std::fs::rename(checkout, &destination).map_err(|e| e.to_string())?;
     // A clone is a folder the reader opened; the next session should find it.
     let workspace = activate(&state, destination)?;
     crate::workspace::remember(&app, &state);

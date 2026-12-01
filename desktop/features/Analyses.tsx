@@ -264,7 +264,7 @@ function JobDetail({
         setJob(next);
         setPollError("");
         if (!terminal(next)) timer = setTimeout(poll, 2500);
-        else void cloud.refresh();
+        else void cloud.refresh(["jobs", "limits"]);
       } catch (e) {
         if (active) {
           setPollError(errorMessage(e));
@@ -573,7 +573,7 @@ export function Analyses({
       }
       setRequestId(crypto.randomUUID());
       clearDraft();
-      void cloud.refresh();
+      void cloud.refresh(["jobs", "limits"]);
     } catch (e) {
       notify(errorMessage(e));
     } finally {

@@ -8,7 +8,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { CloudModel } from "../useCloud";
-import type { Job, Page, Workspace } from "../types";
+import type { Job, LocalRun, Page, Workspace } from "../types";
 import {
   accessLabel,
   billed,
@@ -73,6 +73,8 @@ export function Dashboard({
   analyse,
   login,
   selectJob,
+  localHistory = [],
+  openLocalRun,
 }: {
   cloud: CloudModel;
   workspace: Workspace | null;
@@ -83,6 +85,8 @@ export function Dashboard({
   analyse: () => void;
   login: () => void;
   selectJob: (job: Job) => void;
+  localHistory?: LocalRun[];
+  openLocalRun?: (run: LocalRun) => void;
 }) {
   const summary = cloud.limits ? usage(cloud.limits) : null;
   const allowance = summary?.allowance;
@@ -230,13 +234,32 @@ export function Dashboard({
           </button>
         </div>
       )}
+      {workspace && localHistory.length > 0 && openLocalRun && (
+        <section>
+          <h2>Analyses sur cette machine · {workspace.name}</h2>
+          <div className="job-rows">
+            {localHistory.slice(0, 5).map((run) => (
+              <button
+                key={run.id}
+                className="job-row"
+                onClick={() => openLocalRun(run)}
+              >
+                <strong>{run.label}</strong>
+                <span>
+                  {date(new Date(run.startedAt * 1000).toISOString())}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       <div className="section-heading">
         <div>
           <h2>Analyses récentes</h2>
           <p className="muted small">
             {cloud.me
               ? "Les derniers résultats de l’organisation sélectionnée."
-              : "Connectez-vous pour retrouver votre historique."}
+              : "Connectez-vous pour retrouver l’historique de votre organisation."}
           </p>
         </div>
         <button className="text-button" onClick={() => navigate("analyses")}>

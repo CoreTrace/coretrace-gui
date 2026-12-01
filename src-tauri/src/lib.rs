@@ -13,16 +13,17 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
-            tauri::async_runtime::spawn(updates::check(app.handle().clone()));
-            Ok(())
-        })
+        .manage(updates::DesktopUpdate::default())
+        .manage(github::CloneState::default())
         .manage(workspace::WorkspaceState::default())
         .manage(analysis::AnalysisState::default())
         .manage(analyser::Installer::default())
         .manage(cloud::Cloud::new().expect("invalid CoreTrace platform configuration"))
         .manage(cloud_run::RunState::default())
         .invoke_handler(tauri::generate_handler![
+            updates::check_desktop_update,
+            updates::download_desktop_update,
+            updates::install_desktop_update,
             workspace::choose_workspace,
             workspace::workspaces,
             settings::restore_session,
@@ -32,6 +33,7 @@ pub fn run() {
             workspace::read_file,
             workspace::save_file,
             github::clone_repository,
+            github::cancel_clone,
             github::clone_location,
             analyser::analyser_status,
             analyser::install_analyser,
@@ -43,6 +45,8 @@ pub fn run() {
             analysis::analyse_local_folder,
             analysis::probe_tools,
             support::support_candidates,
+            support::support_choose_file,
+            support::support_os,
             support::support_read_file,
             support::support_send,
             support::support_mark_reported,

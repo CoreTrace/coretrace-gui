@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { desktop, errorMessage, native, type AnalyserStatus } from "./bridge";
+import { DesktopUpdate } from "./components/DesktopUpdate";
 import { Dialog, useConfirm } from "./components/Dialog";
 import { isLocalSource } from "./launch";
 import { AnalysisLaunch, type LaunchTarget } from "./features/AnalysisLaunch";
@@ -35,7 +36,6 @@ import type {
   LocalRun,
   Page,
   Repository,
-  ToolStatus,
   Workspace,
 } from "./types";
 const WorkspaceEditor = lazy(() =>
@@ -101,19 +101,30 @@ export default function App() {
   // A message is information; it leaves on its own unless the reader is
   // reading it. Decisions and offers are separate notices and stay.
   const [holdMessage, setHoldMessage] = useState(false);
+  const [messageFocused, setMessageFocused] = useState(false);
   useEffect(() => {
-    if (!message || holdMessage) return;
+    if (!message || holdMessage || messageFocused) return;
     const timer = setTimeout(() => setMessage(""), 8000);
     return () => clearTimeout(timer);
-  }, [message, holdMessage]);
+  }, [message, holdMessage, messageFocused]);
+  useEffect(() => {
+    if (!message) {
+      setHoldMessage(false);
+      setMessageFocused(false);
+    }
+  }, [message]);
   const [login, setLogin] = useState(false);
+  const [cloneError, setCloneError] = useState("");
+  const openCloneDialog = (name = "") => {
+    setCloneError("");
+    setClone(name);
+  };
   const [clone, setClone] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
   const [draftRepo, setDraftRepo] = useState<Repository | null>(null);
   const [analyser, setAnalyser] = useState("");
   const [restoring, setRestoring] = useState(native);
   const [analyserInfo, setAnalyserInfo] = useState<AnalyserStatus | null>(null);
-  const [localTools, setLocalTools] = useState<ToolStatus[]>([]);
   const [analyserError, setAnalyserError] = useState("");
   const [launch, setLaunch] = useState<LaunchTarget | null>(null);
   const [installing, setInstalling] = useState(false);
@@ -146,21 +157,6 @@ export default function App() {
     const timer = setInterval(() => void refreshAnalyser(), 300);
     return () => clearInterval(timer);
   }, [analyser, restoring, installing]);
-  useEffect(() => {
-    if (!native || !launch) return;
-    let current = true;
-    void desktop
-      .probeTools()
-      .then((tools) => {
-        if (current) setLocalTools(tools);
-      })
-      .catch(() => {
-        if (current) setLocalTools([]);
-      });
-    return () => {
-      current = false;
-    };
-  }, [launch]);
   const [local, setLocal] = useState<LocalResult | null>(null);
   const [localRunning, setLocalRunning] = useState(false);
   // What ran on this machine in the open folder, newest first. Reloaded when
@@ -214,7 +210,7 @@ export default function App() {
     notify: setMessage,
     onFinished: (job) => {
       setFinishedJob(job);
-      void cloud.refresh();
+      void cloud.refresh(["jobs", "limits"]);
     },
   });
   const editor = useRef<EditorHandle>(null);
@@ -226,6 +222,46 @@ export default function App() {
     setSelectedJob(null);
     setDraftRepo(null);
   }, [cloud.org]);
+  const [endingSession, setEndingSession] = useState(false);
+  const exitPending = useRef(false);
+  const prepareExit = async (restart: boolean, finish: () => Promise<void>) => {
+    if (exitPending.current) return;
+    exitPending.current = true;
+    try {
+      const decision = await confirm(
+        restart ? "Redémarrer CoreTrace ?" : "Fermer CoreTrace ?",
+        [
+          installing && "Le téléchargement de l’analyseur est en cours.",
+          localRunning && "Une analyse locale est en cours.",
+          dirty && "Des modifications ne sont pas enregistrées.",
+          restart && "La mise à jour sera installée.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        dirty
+          ? restart
+            ? "Enregistrer et redémarrer"
+            : "Enregistrer et quitter"
+          : restart
+            ? "Redémarrer"
+            : "Quitter",
+        dirty ? (restart ? "Abandonner et redémarrer" : "Quitter") : undefined,
+      );
+      if (!decision) return;
+      setEndingSession(true);
+      if (dirty && decision === true) await editor.current?.saveDrafts();
+      if (installing) await desktop.cancelAnalyserInstall();
+      if (localRunning) await desktop.cancelLocal();
+      await finish();
+    } catch (e) {
+      setMessage(errorMessage(e));
+    } finally {
+      setEndingSession(false);
+      exitPending.current = false;
+    }
+  };
+  const exitRef = useRef(prepareExit);
+  exitRef.current = prepareExit;
   // Native close requests also respect unsaved buffers; beforeunload alone is not sufficient in a WebView.
   useEffect(() => {
     if (!native) return;
@@ -235,23 +271,16 @@ export default function App() {
       .then(async ({ getCurrentWindow }) => {
         const window = getCurrentWindow();
         const off = await window.onCloseRequested(async (event) => {
-          if (!dirty && !localRunning && !installing && !preparing) return;
-          event.preventDefault();
           if (
-            await confirm(
-              "Fermer CoreTrace ?",
-              `${installing ? "Le téléchargement de l’analyseur est en cours. " : ""}${dirty ? "Des modifications ne sont pas enregistrées. " : ""}${localRunning ? "Une analyse locale est en cours. " : ""}Voulez-vous quitter ?`,
-              "Quitter",
-            )
-          ) {
-            try {
-              if (installing) await desktop.cancelAnalyserInstall();
-              if (localRunning) await desktop.cancelLocal();
-              await window.destroy();
-            } catch (e) {
-              setMessage(errorMessage(e));
-            }
-          }
+            !dirty &&
+            !localRunning &&
+            !installing &&
+            !preparing &&
+            !exitPending.current
+          )
+            return;
+          event.preventDefault();
+          await exitRef.current(false, () => window.destroy());
         });
         if (disposed) off();
         else unlisten = off;
@@ -330,15 +359,17 @@ export default function App() {
       setBusy("");
     }
   };
-  const cloneRepo = async () => {
-    if (clone === null || !(await canSwitch())) return;
-    setBusy("Clonage du dépôt GitHub…");
+  const cloneRepo = async (name: string, existingOnly = false) => {
+    if (!(await canSwitch())) return;
+    setCloneError("");
+    setBusy(existingOnly ? "Ouverture du dépôt…" : "Clonage du dépôt GitHub…");
     try {
-      const next = await desktop.cloneRepository(clone);
+      const next = await desktop.cloneRepository(name, existingOnly);
       activate(next);
       if (next) setClone(null);
     } catch (e) {
-      setMessage(errorMessage(e));
+      if (existingOnly) setMessage(errorMessage(e));
+      else setCloneError(errorMessage(e));
     } finally {
       setBusy("");
     }
@@ -357,7 +388,6 @@ export default function App() {
     const target = workspace ?? (await openFolder());
     if (!target) return;
     setLaunchError("");
-    setLocalTools([]);
     const activeFile = file ?? openTabs.current[target.id]?.active;
     setLaunch({
       workspace: target,
@@ -637,6 +667,19 @@ export default function App() {
             </button>
           </div>
         </header>
+        <DesktopUpdate
+          blocked={
+            localRunning ||
+            preparing ||
+            installing ||
+            !!busy ||
+            restoring ||
+            endingSession
+          }
+          restart={(version) =>
+            prepareExit(true, () => desktop.installUpdate(version))
+          }
+        />
         {!native && (
           <div className="preview-notice">
             Aperçu navigateur · Ouvrez l’application desktop pour accéder aux
@@ -646,7 +689,7 @@ export default function App() {
         {cloud.error && (
           <div className="global-error" role="alert">
             {cloud.error}
-            <button onClick={() => void cloud.refresh()}>Réessayer</button>
+            <button onClick={() => void cloud.retry()}>Réessayer</button>
           </div>
         )}
         <main
@@ -662,7 +705,7 @@ export default function App() {
               workspace={workspace}
               navigate={setPage}
               openFolder={() => void openFolder()}
-              clone={() => setClone("")}
+              clone={() => openCloneDialog()}
               analyse={() => void newAnalysis()}
               login={() => setLogin(true)}
               selectJob={selectJob}
@@ -671,7 +714,8 @@ export default function App() {
           {page === "repositories" && (
             <Repositories
               cloud={cloud}
-              clone={(name) => setClone(name ?? "")}
+              clone={openCloneDialog}
+              openCopy={(name) => void cloneRepo(name, true)}
               analyse={analyseRepo}
               notify={setMessage}
             />
@@ -792,7 +836,7 @@ export default function App() {
                     <FolderOpen size={16} />
                     Ouvrir un dossier
                   </button>
-                  <button onClick={() => setClone("")}>
+                  <button onClick={() => openCloneDialog()}>
                     <FolderGit2 size={16} />
                     Cloner depuis GitHub
                   </button>
@@ -804,7 +848,25 @@ export default function App() {
         {/* The status bar is the one place a run reports itself. From any
             page, a glance at the bottom edge says what is happening, for how
             long, and how to stop it. */}
-        <footer className="app-status" role="status">
+        <footer className="app-status">
+          <span className="sr-only" role="status">
+            {localRunning
+              ? "Analyse locale en cours"
+              : busy ||
+                {
+                  packing: "Préparation de l’archive",
+                  uploading: "Envoi des fichiers",
+                  verifying: "Vérification des fichiers",
+                  quoting: "Calcul du devis",
+                  running: "Analyse cloud en cours",
+                  done: "Analyse terminée",
+                  cancelled: "Analyse annulée",
+                  failed: "Échec de l’analyse",
+                  idle: "",
+                  quoted: "Devis disponible",
+                  expired: "Devis expiré",
+                }[cloudRun.phase.phase]}
+          </span>
           <span className="grow">
             {running(cloudRun.phase) ? (
               <>
@@ -903,6 +965,11 @@ export default function App() {
         <div
           className="toast"
           role="status"
+          onFocus={() => setMessageFocused(true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget))
+              setMessageFocused(false);
+          }}
           onMouseEnter={() => setHoldMessage(true)}
           onMouseLeave={() => setHoldMessage(false)}
         >
@@ -916,6 +983,11 @@ export default function App() {
           </button>
         </div>
       )}
+      {endingSession && (
+        <Dialog title="Fermeture de la session" close={() => {}}>
+          <p role="status">Finalisation en cours…</p>
+        </Dialog>
+      )}
       {login && (
         <Login
           close={() => setLogin(false)}
@@ -924,12 +996,12 @@ export default function App() {
           }}
         />
       )}
-      {launch && (
+      {launch && !login && (
         <AnalysisLaunch
           launch={launch}
+          signIn={cloud.me ? undefined : () => setLogin(true)}
           analyserInfo={analyserInfo}
           analyserError={analyserError}
-          localTools={localTools}
           installing={installing}
           preparing={preparing}
           dirty={dirty}
@@ -952,7 +1024,6 @@ export default function App() {
             void openFolder().then((target) => {
               if (target) {
                 setLaunchError("");
-                setLocalTools([]);
                 setLaunch({ workspace: target });
               }
             });
@@ -990,8 +1061,13 @@ export default function App() {
               ))}
             </datalist>
           </label>
+          {cloneError && (
+            <p role="alert" className="error">
+              {cloneError}
+            </p>
+          )}
           {busy ? (
-            <p role="status" className="operation">
+            <p className="operation">
               <LoaderCircle className="spin" size={16} />
               {busy}
               {waited > 0 && <span className="muted"> · {waited} s</span>}
@@ -1004,13 +1080,21 @@ export default function App() {
             </p>
           )}
           <footer>
-            <button disabled={!!busy} onClick={() => setClone(null)}>
+            <button
+              onClick={() =>
+                busy
+                  ? void desktop
+                      .cancelClone()
+                      .catch((e) => setCloneError(errorMessage(e)))
+                  : setClone(null)
+              }
+            >
               Annuler
             </button>
             <button
               className="primary"
               disabled={!clone.trim() || !!busy}
-              onClick={() => void cloneRepo()}
+              onClick={() => void cloneRepo(clone)}
             >
               {busy ? "Clonage…" : "Cloner"}
             </button>

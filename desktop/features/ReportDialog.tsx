@@ -7,7 +7,16 @@ import type { LocalResult } from "../types";
 /** What the platform accepts: log plus files. */
 const CAP = 2 * 1024 * 1024;
 const LOG_LIMIT = 512 * 1024;
-const DESKTOP_VERSION = "6.0.0-beta.1";
+const encoder = new TextEncoder();
+import { version } from "../../package.json";
+const receipts = new Map<string, string>();
+function readReceipt(key: string) {
+  try {
+    return receipts.get(key) ?? localStorage.getItem(key);
+  } catch {
+    return receipts.get(key);
+  }
+}
 
 /** The tools ctrace said did not complete, from its own summary lines. */
 export function failedTools(output: string): string[] {
@@ -30,10 +39,21 @@ function signature(output: string): string {
 }
 
 /** Head and tail past the limit: the start says what ran, the end how it ended. */
-function truncate(log: string): string {
-  if (log.length <= LOG_LIMIT) return log;
-  const half = LOG_LIMIT / 2;
-  return `${log.slice(0, half)}\n[… journal tronqué : ${log.length - LOG_LIMIT} caractères omis …]\n${log.slice(-half)}`;
+export function truncate(log: string): string {
+  const bytes = encoder.encode(log);
+  if (bytes.length <= LOG_LIMIT) return log;
+  const marker = "\n[… journal tronqué …]\n";
+  const half = Math.floor((LOG_LIMIT - encoder.encode(marker).length) / 2);
+  let head = half,
+    tail = bytes.length - half;
+  while ((bytes[head] & 0xc0) === 0x80) head--;
+  while ((bytes[tail] & 0xc0) === 0x80) tail++;
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  return (
+    decoder.decode(bytes.subarray(0, head)) +
+    marker +
+    decoder.decode(bytes.subarray(tail))
+  );
 }
 
 function kilobytes(n: number): string {
@@ -59,79 +79,106 @@ export function ReportDialog({
   const output = `${local.stdout}\n${local.stderr}`;
   const log = useMemo(() => truncate(output), [output]);
   const tools = useMemo(() => failedTools(output), [output]);
-  const [candidates, setCandidates] = useState<
-    { name: string; bytes: number }[]
-  >([]);
+  const [files, setFiles] = useState<{ name: string; content: string }[]>([]);
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
-  const [extra, setExtra] = useState<{ name: string; content: string }[]>([]);
+  const [os, setOs] = useState("");
   const [libraries, setLibraries] = useState("");
+  const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-
+  const [fileWarnings, setFileWarnings] = useState<string[]>([]);
+  const receiptKey = "coretrace:support-receipt:" + local.runId;
+  const [receipt, setReceipt] = useState(() => readReceipt(receiptKey));
   useEffect(() => {
     let live = true;
-    void desktop
-      .supportCandidates(workspaceId)
-      .then((found) => {
-        if (!live) return;
-        setCandidates(found);
-        // Ticked by default: these are the files the question asks for.
-        setTicked(Object.fromEntries(found.map((f) => [f.name, true])));
-      })
+    async function load() {
+      const [system, candidates] = await Promise.all([
+        desktop.supportOs(),
+        desktop.supportCandidates(workspaceId),
+      ]);
+      const loaded = await Promise.allSettled(
+        candidates.map(async ({ name }) => ({
+          name,
+          content: await desktop.supportReadFile(workspaceId, name),
+        })),
+      );
+      if (!live) return;
+      const available = loaded.flatMap((r) =>
+        r.status === "fulfilled" ? [r.value] : [],
+      );
+      setFiles(available);
+      setTicked(Object.fromEntries(available.map((f) => [f.name, true])));
+      setFileWarnings(
+        loaded.flatMap((r, i) =>
+          r.status === "rejected"
+            ? [candidates[i].name + " · " + errorMessage(r.reason)]
+            : [],
+        ),
+      );
+      setOs(system);
+    }
+    void load()
       .catch((e) => {
         if (live) setError(errorMessage(e));
+      })
+      .finally(() => {
+        if (live) setLoading(false);
       });
     return () => {
       live = false;
     };
   }, [workspaceId]);
-
-  const attachedBytes =
-    candidates.filter((c) => ticked[c.name]).reduce((n, c) => n + c.bytes, 0) +
-    extra.reduce((n, f) => n + f.content.length, 0);
-  const total = log.length + attachedBytes;
+  const payload = useMemo(
+    () => ({
+      tools,
+      signature: signature(output),
+      ctrace_version:
+        /ctrace\D{0,12}(\d+\.\d+\.\d+)/.exec(local.stdout)?.[1] ?? "",
+      desktop_version: version,
+      os,
+      libraries,
+      log,
+      files: files.filter((file) => ticked[file.name]),
+    }),
+    [tools, output, local.stdout, os, libraries, log, files, ticked],
+  );
+  const total = useMemo(
+    () => encoder.encode(JSON.stringify(payload)).length,
+    [payload],
+  );
   const lines = log.split("\n").length;
-
-  const addFile = () => {
-    const name = window.prompt(
-      "Chemin du fichier, relatif au dossier ouvert :",
-    );
-    if (!name) return;
-    void desktop
-      .supportReadFile(workspaceId, name)
-      .then((content) =>
-        setExtra((list) => [
-          ...list.filter((f) => f.name !== name),
-          { name: name.split(/[\\/]/).pop() ?? name, content },
-        ]),
-      )
-      .catch((e) => setError(errorMessage(e)));
-  };
-
-  const send = async () => {
+  async function addFile() {
+    setLoading(true);
+    try {
+      const name = await desktop.supportChooseFile(workspaceId);
+      if (!name) return;
+      const content = await desktop.supportReadFile(workspaceId, name);
+      setFiles((list) => [
+        ...list.filter((f) => f.name !== name),
+        { name, content },
+      ]);
+      setTicked((list) => ({ ...list, [name]: true }));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+  async function send() {
     setSending(true);
     setError("");
     try {
-      const files = [...extra];
-      for (const c of candidates) {
-        if (ticked[c.name]) {
-          files.push({
-            name: c.name,
-            content: await desktop.supportReadFile(workspaceId, c.name),
-          });
+      let id = readReceipt(receiptKey);
+      if (!id) {
+        id = await desktop.supportSend(payload);
+        receipts.set(receiptKey, id);
+        try {
+          localStorage.setItem(receiptKey, id);
+        } catch {
+          /* The in-memory receipt still protects this session. */
         }
+        setReceipt(id);
       }
-      const id = await desktop.supportSend({
-        tools,
-        signature: signature(output),
-        ctrace_version:
-          /ctrace\D{0,12}(\d+\.\d+\.\d+)/.exec(local.stdout)?.[1] ?? "",
-        desktop_version: DESKTOP_VERSION,
-        os: "",
-        libraries,
-        log,
-        files,
-      });
       await desktop.supportMarkReported(workspaceId, local.runId);
       onSent(id);
     } catch (e) {
@@ -139,15 +186,19 @@ export function ReportDialog({
     } finally {
       setSending(false);
     }
-  };
-
+  }
   return (
-    <Dialog title="Signaler l’échec d’un outil" close={onClose}>
+    <Dialog
+      title="Signaler l’échec d’un outil"
+      close={() => {
+        if (!sending) onClose();
+      }}
+    >
       <p>
-        Sera envoyé : le journal complet de ctrace ({lines} lignes,{" "}
-        {kilobytes(log.length)}), la version de ctrace, votre système et la
-        version de CoreTrace Desktop. Outils concernés :{" "}
-        <strong>{tools.join(", ")}</strong>.
+        Sera envoyé : le journal {log !== output ? "tronqué" : "complet"} de
+        ctrace ({lines} lignes, {kilobytes(encoder.encode(log).length)}), la
+        version de ctrace, votre système et la version de CoreTrace Desktop.
+        Outils concernés : <strong>{tools.join(", ")}</strong>.
       </p>
       <label>
         Quelles librairies utilisez-vous dans votre projet ?
@@ -162,39 +213,37 @@ export function ReportDialog({
         <legend>
           Fournissez votre Makefile / CMakeLists.txt / configuration de build
         </legend>
-        {candidates.length === 0 && extra.length === 0 && (
-          <p className="muted small">
-            Aucun fichier de build trouvé à la racine du dossier.
+        {loading && <p role="status">Lecture des pièces jointes…</p>}
+        {!loading && files.length === 0 && <p>Aucun fichier joint.</p>}
+        {fileWarnings.map((warning) => (
+          <p key={warning} className="notice">
+            {warning}
           </p>
-        )}
-        {candidates.map((c) => (
-          <label key={c.name} className="checkbox">
+        ))}
+        {files.map((file) => (
+          <label key={file.name} className="checkbox">
             <input
               type="checkbox"
-              checked={!!ticked[c.name]}
+              checked={!!ticked[file.name]}
+              disabled={sending || !!receipt}
               onChange={(e) =>
-                setTicked({ ...ticked, [c.name]: e.target.checked })
+                setTicked({ ...ticked, [file.name]: e.target.checked })
               }
             />
-            {c.name} <span className="muted small">{kilobytes(c.bytes)}</span>
+            {file.name} · {kilobytes(encoder.encode(file.content).length)}
           </label>
         ))}
-        {extra.map((f) => (
-          <label key={f.name} className="checkbox">
-            <input
-              type="checkbox"
-              checked
-              onChange={() =>
-                setExtra((list) => list.filter((x) => x.name !== f.name))
-              }
-            />
-            {f.name}{" "}
-            <span className="muted small">{kilobytes(f.content.length)}</span>
-          </label>
-        ))}
-        <button type="button" onClick={addFile}>
+        <button
+          type="button"
+          disabled={sending || loading || !!receipt}
+          onClick={() => void addFile()}
+        >
           Ajouter un fichier…
         </button>
+        <details>
+          <summary>Voir le contenu exact à envoyer</summary>
+          <pre>{JSON.stringify(payload, null, 2)}</pre>
+        </details>
         <p className={`small ${total > CAP ? "error" : "muted"}`}>
           Total : {kilobytes(total)} sur {kilobytes(CAP)}
           {total > CAP ? " — retirez une pièce jointe." : "."}
@@ -206,19 +255,27 @@ export function ReportDialog({
           améliorer et mettre à jour nos outils.
         </strong>
       </p>
+      {receipt && (
+        <p role="status">
+          Rapport reçu · {receipt}. La confirmation locale peut être réessayée.
+        </p>
+      )}
       {error && (
         <p className="error" role="alert">
           {error}
         </p>
       )}
       <footer>
-        <button onClick={onClose}>Annuler</button>
+        <button disabled={sending} onClick={onClose}>
+          Fermer
+        </button>
         <button
           className="primary"
-          disabled={sending || total > CAP}
+          disabled={sending || (!receipt && (loading || !os || total > CAP))}
           onClick={() => void send()}
         >
-          <Send size={15} /> {sending ? "Envoi…" : "Envoyer"}
+          <Send size={15} />{" "}
+          {receipt ? "Enregistrer le reçu" : sending ? "Envoi…" : "Envoyer"}
         </button>
       </footer>
     </Dialog>

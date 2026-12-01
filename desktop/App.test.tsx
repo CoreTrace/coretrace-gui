@@ -73,6 +73,9 @@ vi.mock("./bridge", () => ({
   desktop: {
     status: vi.fn(),
     restoreSession: vi.fn(),
+    checkUpdate: vi.fn(),
+    downloadUpdate: vi.fn(),
+    installUpdate: vi.fn(),
     cloudRunStatus: vi.fn(),
     confirmCloudRun: vi.fn(),
     chooseWorkspace: vi.fn(),
@@ -98,6 +101,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.resetAllMocks();
   saveDrafts.mockResolvedValue(undefined);
+  vi.mocked(desktop.checkUpdate).mockResolvedValue(null);
   vi.mocked(desktop.status).mockResolvedValue({
     signedIn: false,
     baseUrl: "https://api.coretrace.fr/v1",
@@ -208,6 +212,42 @@ it("blocks a native close request while work would be lost, and closes once conf
   await user.click(within(dialog).getByText("Quitter"));
 
   await waitFor(() => expect(destroy).toHaveBeenCalled());
+});
+
+it("lets the user keep editing during an update and rechecks drafts before installing", async () => {
+  vi.mocked(desktop.checkUpdate).mockResolvedValue("9.0.0");
+  let finishDownload!: () => void;
+  vi.mocked(desktop.downloadUpdate).mockImplementation((_version, progress) => {
+    progress({ received: 1024, total: 2048 });
+    return new Promise((resolve) => {
+      finishDownload = resolve;
+    });
+  });
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await openWorkspaceA(user);
+  await user.click(await screen.findByText("Télécharger la mise à jour"));
+  expect(screen.getByRole("progressbar")).toBeDefined();
+  await user.click(screen.getByText("Modifier le fichier"));
+  await act(async () => finishDownload());
+  const install = await screen.findByRole("button", {
+    name: "Installer et redémarrer",
+  });
+  await user.click(install);
+  await user.click(within(screen.getByRole("dialog")).getByText("Annuler"));
+  expect(desktop.installUpdate).not.toHaveBeenCalled();
+  await user.click(install);
+  saveDrafts.mockRejectedValueOnce(new Error("Conflit sur disque"));
+  await user.click(screen.getByText("Enregistrer et redémarrer"));
+  expect(await screen.findByText("Conflit sur disque")).toBeDefined();
+  expect(desktop.installUpdate).not.toHaveBeenCalled();
+  await user.click(install);
+  await user.click(screen.getByText("Enregistrer et redémarrer"));
+  expect(desktop.installUpdate).toHaveBeenCalledWith("9.0.0");
 });
 
 it("lets a native close request through when nothing would be lost", async () => {
