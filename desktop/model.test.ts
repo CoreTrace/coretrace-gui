@@ -63,6 +63,18 @@ describe("report decoding", () => {
       "Format de rapport",
     );
   });
+  it("distinguishes a valid clean result from empty or malformed artifacts", () => {
+    expect(parseFindings('{"runs":[{"results":[]}]}')).toEqual([]);
+    expect(parseFindings('{"findings":[]}')).toEqual([]);
+    for (const body of [
+      "",
+      "  ",
+      '{"runs":[null]}',
+      '{"findings":[{"malformed":true}]}',
+    ]) {
+      expect(() => parseFindings(body)).toThrow();
+    }
+  });
   const finding = {
     rule_id: "bounds",
     level: "warning",

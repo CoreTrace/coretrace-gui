@@ -85,6 +85,7 @@ export function parseFindings(
       ...(origin ? { origin } : {}),
     };
   };
+  if (!text.trim()) throw new Error("Le rapport est vide ou illisible.");
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -109,6 +110,19 @@ export function parseFindings(
     ? parsed.findings.map(finding).filter((f): f is Finding => f !== null)
     : [];
   if (Array.isArray(parsed.runs)) {
+    const malformed = parsed.runs.some(
+      (run) =>
+        !record(run) ||
+        ("results" in run &&
+          (!Array.isArray(run.results) ||
+            (run.results.length > 0 &&
+              !run.results.some(
+                (result) =>
+                  record(result) &&
+                  record(result.message) &&
+                  typeof result.message.text === "string",
+              )))),
+    );
     const sarif = parsed.runs.flatMap((run) => {
       if (!record(run) || !Array.isArray(run.results)) return [];
       const driver =
@@ -145,9 +159,15 @@ export function parseFindings(
         ];
       });
     });
+    if (malformed && !flat.length && !sarif.length)
+      throw new Error("Format de rapport non reconnu.");
     return flat.concat(sarif);
   }
-  if (Array.isArray(parsed.findings)) return flat;
+  if (Array.isArray(parsed.findings)) {
+    if (parsed.findings.length && !flat.length)
+      throw new Error("Format de rapport non reconnu.");
+    return flat;
+  }
   const single = finding(parsed);
   if (!single) throw new Error("Format de rapport non reconnu.");
   return [single];

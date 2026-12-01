@@ -1,9 +1,10 @@
 use crate::analysis::{adopt_analyser, AnalysisState};
 use crate::workspace::{activate, root, Workspace, WorkspaceState};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::io::{ErrorKind, Write};
+use std::collections::{HashMap, HashSet};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::Manager;
@@ -12,6 +13,8 @@ use tauri::Manager;
 /// reopen it; not an archive.
 const LOCAL_RUNS_KEPT: usize = 20;
 const LOCAL_REPORT_BYTES: usize = 1024 * 1024;
+const LOCAL_REPORT_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const LOCAL_REPORT_READ_BYTES: u64 = 10 * 1024 * 1024;
 static SESSION_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,11 +46,25 @@ pub struct LocalRun {
     pub report: Option<String>,
     #[serde(default)]
     pub report_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_unavailable: Option<ReportUnavailable>,
+    #[serde(default)]
+    pub artifacts_available: bool,
     #[serde(default)]
     pub coverage: Option<LocalCoverage>,
     /// Whether a report of this run was sent to the team.
     #[serde(default)]
     pub reported: bool,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReportUnavailable {
+    SizeLimit,
+    RetentionBudget,
+    StorageError,
 }
 
 /// What the application remembers between sessions. Choosing the ctrace
@@ -72,20 +89,42 @@ fn folder_key(folder: &Path) -> String {
 pub fn remember_local_run(app: &tauri::AppHandle, folder: &Path, mut run: LocalRun) {
     update(app, |path, settings| {
         let key = folder_key(folder);
-        if let Some(report) = run
-            .report
-            .take()
-            .filter(|report| report.len() <= LOCAL_REPORT_BYTES)
-        {
-            write_report(path, &key, &run.id, &report)?;
-            run.report_available = true;
+        if let Some(report) = run.report.take() {
+            match compress_report(&report) {
+                Ok(bytes)
+                    if report.len() as u64 <= LOCAL_REPORT_READ_BYTES
+                        && bytes.len() <= LOCAL_REPORT_BYTES =>
+                {
+                    match write_report(path, &key, &run.id, &bytes) {
+                        Ok(()) => {
+                            run.report_available = true;
+                            run.report_bytes = Some(bytes.len());
+                        }
+                        Err(error) => {
+                            eprintln!("Session locale : {error}");
+                            run.report_unavailable = Some(ReportUnavailable::StorageError);
+                        }
+                    }
+                }
+                Ok(_) => run.report_unavailable = Some(ReportUnavailable::SizeLimit),
+                Err(error) => {
+                    eprintln!("Session locale : {error}");
+                    run.report_unavailable = Some(ReportUnavailable::StorageError);
+                }
+            }
         }
         let runs = settings.local_runs.entry(key.clone()).or_default();
         runs.insert(0, run);
-        Ok(runs
+        let mut removed: Vec<_> = runs
             .drain(LOCAL_RUNS_KEPT.min(runs.len())..)
             .map(|run| report_path(path, &key, &run.id))
-            .collect())
+            .collect();
+        removed.extend(trim_report_budget(
+            path,
+            &mut settings.local_runs,
+            LOCAL_REPORT_TOTAL_BYTES,
+        ));
+        Ok(removed)
     });
 }
 
@@ -136,9 +175,20 @@ pub async fn local_history_report(
         if !run.report_available {
             return Ok(None);
         }
-        std::fs::read_to_string(report_path(&path, &key, &run.id))
-            .map(Some)
-            .map_err(|e| format!("Impossible de lire le rapport conservé : {e}"))
+        let report = std::fs::File::open(report_path(&path, &key, &run.id))
+            .map_err(|e| format!("Impossible de lire le rapport conservé : {e}"))?;
+        let mut text = String::new();
+        // Previously embedded reports were already subject to this analyser limit.
+        GzDecoder::new(report)
+            .take(LOCAL_REPORT_READ_BYTES + 1)
+            .read_to_string(&mut text)
+            .map_err(|e| format!("Impossible de lire le rapport conservé : {e}"))?;
+        if text.len() as u64 > LOCAL_REPORT_READ_BYTES {
+            return Err(
+                "Le rapport conservé dépasse la taille disponible dans l’application.".into(),
+            );
+        }
+        Ok(Some(text))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -169,7 +219,7 @@ fn report_path(session: &Path, folder: &str, run_id: &str) -> PathBuf {
         .finalize();
     session
         .with_file_name("local-history-reports")
-        .join(format!("{hash:x}.sarif"))
+        .join(format!("{hash:x}.sarif.gz"))
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -182,8 +232,48 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn write_report(path: &Path, folder: &str, run_id: &str, report: &str) -> Result<(), String> {
-    atomic_write(&report_path(path, folder, run_id), report.as_bytes())
+fn compress_report(report: &str) -> Result<Vec<u8>, String> {
+    let mut compressed = GzEncoder::new(Vec::new(), Compression::fast());
+    compressed
+        .write_all(report.as_bytes())
+        .map_err(|e| e.to_string())?;
+    compressed.finish().map_err(|e| e.to_string())
+}
+
+fn write_report(path: &Path, folder: &str, run_id: &str, bytes: &[u8]) -> Result<(), String> {
+    atomic_write(&report_path(path, folder, run_id), bytes)
+}
+
+fn trim_report_budget(
+    path: &Path,
+    folders: &mut HashMap<String, Vec<LocalRun>>,
+    budget: usize,
+) -> Vec<PathBuf> {
+    let mut reports = Vec::new();
+    let mut total = 0usize;
+    for (folder, runs) in folders {
+        for run in runs {
+            if let Some(bytes) = run.report_bytes {
+                total = total.saturating_add(bytes);
+                reports.push((folder, run, bytes));
+            }
+        }
+    }
+    reports.sort_by(|(folder_a, a, _), (folder_b, b, _)| {
+        (a.started_at, folder_a, &a.id).cmp(&(b.started_at, folder_b, &b.id))
+    });
+    let mut removed = Vec::new();
+    for (folder, run, bytes) in reports {
+        if total <= budget {
+            break;
+        }
+        run.report_bytes = None;
+        run.report_available = false;
+        run.report_unavailable = Some(ReportUnavailable::RetentionBudget);
+        removed.push(report_path(path, folder, &run.id));
+        total -= bytes;
+    }
+    removed
 }
 
 fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
@@ -204,8 +294,10 @@ fn read_settings(path: &Path) -> Result<Settings, String> {
         for run in runs {
             if let Some(report) = run.report.take() {
                 // Older reports retain their original bytes; the size cap applies to new history.
-                write_report(path, folder, &run.id, &report)?;
+                let compressed = compress_report(&report)?;
+                write_report(path, folder, &run.id, &compressed)?;
                 run.report_available = true;
+                run.report_bytes = Some(compressed.len());
                 migrated = true;
             }
         }
@@ -215,6 +307,33 @@ fn read_settings(path: &Path) -> Result<Settings, String> {
         save_settings(path, &settings)?;
     }
     Ok(settings)
+}
+
+fn cleanup_orphan_reports(path: &Path, settings: &Settings) {
+    let dir = path.with_file_name("local-history-reports");
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let retained: HashSet<_> = settings
+        .local_runs
+        .iter()
+        .flat_map(|(folder, runs)| {
+            runs.iter()
+                .filter(|run| run.report_available)
+                .map(|run| report_path(path, folder, &run.id))
+        })
+        .collect();
+    for file in files.flatten() {
+        let path = file.path();
+        let name = file.file_name();
+        let expected = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".sarif.gz"))
+            .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        if expected && !retained.contains(&path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn read_session(app: &tauri::AppHandle) -> Result<Settings, String> {
@@ -279,7 +398,14 @@ pub fn restore_session(
     workspace: tauri::State<'_, WorkspaceState>,
     analysis: tauri::State<'_, AnalysisState>,
 ) -> Result<RestoredSession, String> {
-    let remembered = read_session(&app)?;
+    let remembered = {
+        let path = file(&app)?;
+        let _lock = SESSION_LOCK.lock().unwrap();
+        let settings = read_settings(&path)?;
+        // A crash between an artifact and its index commit may leave only an orphan.
+        cleanup_orphan_reports(&path, &settings);
+        settings
+    };
     let mut open = Vec::new();
     for path in remembered.workspaces {
         if let Ok(restored) = activate(&workspace, path) {
@@ -341,7 +467,11 @@ mod tests {
         assert!(run.reported && run.report_available && run.report.is_none());
         let report = report_path(&path, "workspace-a", &run.id);
         assert_ne!(report, report_path(&path, "workspace-b", &run.id));
-        assert_eq!(std::fs::read_to_string(report).unwrap(), body);
+        let mut restored_body = String::new();
+        GzDecoder::new(std::fs::File::open(report).unwrap())
+            .read_to_string(&mut restored_body)
+            .unwrap();
+        assert_eq!(restored_body, body);
 
         let ipc = serde_json::to_vec(&migrated.local_runs["workspace-a"]).unwrap();
         assert!(ipc.len() < 5_000);
@@ -353,6 +483,75 @@ mod tests {
             "21 x 64 KiB legacy reports: session {} -> {} bytes; history IPC {} bytes; migration {:?}; restart {:?}",
             old.len(), std::fs::metadata(path).unwrap().len(), ipc.len(), migration, restart
         );
+    }
+
+    #[test]
+    fn report_budget_counts_all_folders_and_keeps_compressible_large_reports() {
+        let report = "a".repeat(3 * 1024 * 1024);
+        assert!(compress_report(&report).unwrap().len() < LOCAL_REPORT_BYTES);
+
+        let entry = |id: &str, started_at| LocalRun {
+            id: id.into(),
+            started_at,
+            label: "src".into(),
+            files: 1,
+            exit_code: Some(0),
+            cancelled: false,
+            warnings: vec![],
+            report: None,
+            report_available: true,
+            report_bytes: Some(600),
+            report_unavailable: None,
+            artifacts_available: false,
+            coverage: None,
+            reported: false,
+        };
+        let mut folders = HashMap::from([
+            ("older".into(), vec![entry("a", 100)]),
+            ("newer".into(), vec![entry("b", 200)]),
+        ]);
+        assert_eq!(
+            trim_report_budget(Path::new("/settings/session.json"), &mut folders, 1000).len(),
+            1
+        );
+        assert!(!folders["older"][0].report_available);
+        assert!(matches!(
+            folders["older"][0].report_unavailable,
+            Some(ReportUnavailable::RetentionBudget)
+        ));
+        assert!(folders["newer"][0].report_available);
+    }
+
+    #[test]
+    fn startup_removes_only_unreferenced_artifacts_from_interrupted_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let body = "retained SARIF";
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "local_runs": { "workspace": [{
+                    "id": "keep", "startedAt": 3, "label": "src/main.c",
+                    "files": 1, "exitCode": 0, "cancelled": false,
+                    "warnings": [], "report": body
+                }] }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let settings = read_settings(&path).unwrap();
+        write_report(
+            &path,
+            "workspace",
+            "orphan",
+            &compress_report("orphaned").unwrap(),
+        )
+        .unwrap();
+        let kept = report_path(&path, "workspace", "keep");
+        let orphan = report_path(&path, "workspace", "orphan");
+        assert!(kept.exists() && orphan.exists());
+        cleanup_orphan_reports(&path, &settings);
+        assert!(kept.exists() && !orphan.exists());
     }
 
     #[test]

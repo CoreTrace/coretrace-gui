@@ -571,6 +571,7 @@ export default function App() {
       warnings: run.warnings,
       coverage: run.coverage,
       historical: run,
+      artifactsAvailable: run.artifactsAvailable,
     };
     setLocal(result);
     if (!run.reportAvailable) return;

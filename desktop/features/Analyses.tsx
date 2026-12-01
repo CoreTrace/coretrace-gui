@@ -59,6 +59,12 @@ const GROUP: Record<string, string> = {
 
 const FINDINGS_PER_PAGE = 50;
 
+const retentionReason = {
+  sizeLimit: "Le rapport dépassait la limite de taille de l’historique.",
+  retentionBudget: "Le quota de stockage de l’historique a été atteint.",
+  storageError: "L’enregistrement du rapport a échoué.",
+};
+
 type RunReport =
   | { kind: "loading" }
   | { kind: "absent" }
@@ -1036,8 +1042,24 @@ export function Analyses({
                   {local.historical.reportAvailable
                     ? "Rapport conservé."
                     : "Aucun rapport conservé."}{" "}
-                  La sortie de ctrace n’est pas conservée dans l’historique.
+                  La sortie brute n’est pas affichée dans l’historique.
                 </p>
+              )}
+              {local.historical?.reportUnavailable && (
+                <p className="notice" role="status">
+                  {retentionReason[local.historical.reportUnavailable]}
+                </p>
+              )}
+              {local.artifactsAvailable && (
+                <button
+                  onClick={() =>
+                    void desktop
+                      .openLocalArtifacts(local.runId)
+                      .catch((e) => notify(errorMessage(e)))
+                  }
+                >
+                  Ouvrir les fichiers conservés
+                </button>
               )}
               {local.coverage && (
                 <p className="muted small">

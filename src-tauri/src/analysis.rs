@@ -294,6 +294,9 @@ impl ResultView {
             warnings: self.warnings.clone(),
             report: self.report.clone(),
             report_available: false,
+            report_bytes: None,
+            report_unavailable: None,
+            artifacts_available: false,
             coverage: None,
             reported: false,
         }

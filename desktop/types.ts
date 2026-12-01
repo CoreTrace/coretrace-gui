@@ -39,6 +39,8 @@ export interface LocalRun {
   cancelled: boolean;
   warnings: string[];
   reportAvailable: boolean;
+  reportUnavailable?: "sizeLimit" | "retentionBudget" | "storageError";
+  artifactsAvailable?: boolean;
   coverage?: LocalCoverage | null;
   /** Whether a report of this run was sent to the team. */
   reported: boolean;
@@ -49,6 +51,7 @@ export interface LocalResult {
   warnings?: string[];
   coverage?: LocalCoverage | null;
   historical?: LocalRun;
+  artifactsAvailable?: boolean;
   historyReportError?: string;
   exitCode: number | null;
   stdout: string;

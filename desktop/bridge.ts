@@ -111,6 +111,8 @@ export const desktop = {
     }),
   localHistory: (workspaceId: string) =>
     call<LocalRun[]>("local_history", { workspaceId }),
+  openLocalArtifacts: (runId: string) =>
+    call<void>("open_local_artifacts", { runId }),
   localHistoryReport: (workspaceId: string, runId: string) =>
     call<string | null>("local_history_report", { workspaceId, runId }),
   /** Analyses every source file in the open folder, one after another. */
