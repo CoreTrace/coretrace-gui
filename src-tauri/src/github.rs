@@ -288,6 +288,143 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn private_clone_rejection_does_not_prevent_a_complete_retry() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = plain(temp.path().canonicalize().unwrap());
+        let source = base.join("source");
+        let parent = base.join("destination");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(source.join("main.c"), b"int main(void) { return 0; }\n").unwrap();
+        for args in [
+            &["init"][..],
+            &["add", "main.c"],
+            &[
+                "-c",
+                "user.name=CoreTrace test",
+                "-c",
+                "user.email=test@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "Fixture",
+            ],
+            &["update-server-info"],
+        ] {
+            let output = Command::new("git")
+                .current_dir(&source)
+                .args(args)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/repo.git", listener.local_addr().unwrap());
+        let rejecting = Arc::new(AtomicBool::new(true));
+        let done = Arc::new(AtomicBool::new(false));
+        let server = {
+            let rejecting = rejecting.clone();
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let git_dir = source.join(".git");
+                while !done.load(Ordering::Relaxed) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let file = line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("")
+                        .split('?')
+                        .next()
+                        .unwrap_or("")
+                        .strip_prefix("/repo.git/");
+                    for header in reader.lines() {
+                        if header.as_deref().map_or(true, str::is_empty) {
+                            break;
+                        }
+                    }
+                    if rejecting.load(Ordering::Relaxed) {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        continue;
+                    }
+                    let body = file.and_then(|relative| {
+                        let relative = Path::new(relative);
+                        relative
+                            .components()
+                            .all(|part| matches!(part, std::path::Component::Normal(_)))
+                            .then(|| std::fs::read(git_dir.join(relative)).ok())
+                            .flatten()
+                    });
+                    if let Some(body) = body {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(&body);
+                    } else {
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+            })
+        };
+        let attempt = || async {
+            let (_cancel, stopped) = oneshot::channel();
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                staged_clone(&url, &parent, &parent.join("repo"), stopped),
+            )
+            .await
+        };
+        let failure = attempt().await;
+        let absent_after_failure = std::fs::read_dir(&parent).unwrap().next().is_none();
+        rejecting.store(false, Ordering::Relaxed);
+        let retry = attempt().await;
+        done.store(true, Ordering::Relaxed);
+        server.join().unwrap();
+
+        assert!(failure
+            .unwrap()
+            .unwrap_err()
+            .contains("For private repositories"));
+        assert!(absent_after_failure);
+        retry.unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(parent.join("repo/main.c"))
+                .unwrap()
+                .trim_end(),
+            "int main(void) { return 0; }",
+        );
+        assert!(matches_clone(&parent.join("repo"), &url).await);
+    }
+
     #[test]
     fn accepts_only_github_repository_names() {
         assert_eq!(
