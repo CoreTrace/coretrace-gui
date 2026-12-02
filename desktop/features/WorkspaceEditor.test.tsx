@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { createRef, useEffect, useRef } from "react";
+import { createRef, useLayoutEffect, useRef } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OnMount } from "@monaco-editor/react";
@@ -64,7 +64,8 @@ vi.mock("@monaco-editor/react", () => ({
     const currentPath = useRef(path);
     const modelChanged = useRef<() => void>(null);
     const contentChanged = useRef<() => void>(null);
-    useEffect(() => {
+    // Monaco has a model and edit listeners by the time its buffer accepts input.
+    useLayoutEffect(() => {
       const field = input.current!;
       const model: NonNullable<ReturnType<typeof models.get>> = models.get(
         path,
@@ -94,7 +95,7 @@ vi.mock("@monaco-editor/react", () => ({
       field.value = model.value;
       modelChanged.current?.();
     }, [path]);
-    useEffect(() => {
+    useLayoutEffect(() => {
       onMount(
         {
           focus() {},
