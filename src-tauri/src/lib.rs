@@ -1,3 +1,13 @@
+// Tauri links its Windows resources into the desktop binary. The library's
+// test executable also needs the manifest to load the native dialog imports.
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[link(
+    name = "resource.lib",
+    kind = "static",
+    modifiers = "+verbatim,-bundle"
+)]
+extern "C" {}
+
 mod analyser;
 mod analysis;
 mod cloud;
