@@ -1,4 +1,6 @@
-use crate::workspace::{resolve, root, WorkspaceState};
+use crate::diagnostics::{relative_path, remember_local, Revisions};
+use crate::local_tool_options::{capabilities, LocalToolCapabilities, LocalToolOverrides};
+use crate::workspace::{document_revision, resolve, root, WorkspaceState};
 use serde::{de, Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -9,7 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -22,6 +24,7 @@ use tokio::{
 #[derive(Default)]
 pub struct AnalysisState {
     pub(crate) executable: Mutex<Option<PathBuf>>,
+    pub(crate) custom_analyser: AtomicBool,
     options: Mutex<AnalysisOptions>,
     cancel: Mutex<Option<oneshot::Sender<()>>>,
     pub(crate) running: AtomicBool,
@@ -35,6 +38,9 @@ pub struct AnalysisState {
 pub struct AnalysisOptions {
     config: Option<PathBuf>,
     compile_commands: Option<PathBuf>,
+    #[serde(skip)]
+    overrides: LocalToolOverrides,
+    managed_bin: Option<PathBuf>,
 }
 
 // Keep canonical paths for filesystem authorization; normalize only at the CLI boundary.
@@ -163,52 +169,12 @@ fn generated_database(root: &Path, input: &Path, destination: &Path) -> Result<P
     Ok(database)
 }
 
-/// Whether a tool ctrace calls can be found on this machine.
-#[derive(Serialize)]
-pub struct ToolStatus {
-    pub name: String,
-    pub found: bool,
-}
-
-/// Looks for the external tools ctrace runs. A run that reports "0 findings"
-/// because three of its tools are missing looks like a clean file; saying
-/// which tools are absent, before the first run, is the difference.
-#[tauri::command]
-pub async fn probe_tools() -> Vec<ToolStatus> {
-    async fn found(program: &str, args: &[&str]) -> bool {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .kill_on_drop(true)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        command.creation_flags(0x08000000);
-        matches!(
-            tokio::time::timeout(Duration::from_secs(5), command.status()).await,
-            Ok(Ok(status)) if status.success()
-        )
-    }
-    let locate = if cfg!(windows) { "where.exe" } else { "which" };
-    let python = if cfg!(windows) { "python" } else { "python3" };
-    let (cppcheck, tscancode, ikos, flawfinder) = tokio::join!(
-        found(locate, &["cppcheck"]),
-        found(locate, &["tscancode"]),
-        found(locate, &["ikos"]),
-        found(python, &["-m", "flawfinder", "--version"])
-    );
-    [
-        ("cppcheck", cppcheck),
-        ("tscancode", tscancode),
-        ("ikos", ikos),
-        ("flawfinder", flawfinder),
-    ]
-    .into_iter()
-    .map(|(name, found)| ToolStatus {
-        name: name.into(),
-        found,
-    })
-    .collect()
+pub(crate) fn active_config(
+    state: &AnalysisState,
+) -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
+    let executable = state.executable.lock().map_err(|error| error.to_string())?;
+    let options = state.options.lock().map_err(|error| error.to_string())?;
+    Ok((executable.clone(), options.config.clone()))
 }
 
 #[tauri::command]
@@ -257,9 +223,9 @@ pub async fn choose_analysis_file(
     }
     Ok(options.clone())
 }
-struct Running<'a>(&'a AnalysisState);
+pub(crate) struct Running<'a>(&'a AnalysisState);
 impl AnalysisState {
-    fn begin(&self) -> Result<Running<'_>, String> {
+    pub(crate) fn begin(&self) -> Result<Running<'_>, String> {
         let _cancel = self.cancel.lock().map_err(|error| error.to_string())?;
         self.running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -446,8 +412,10 @@ pub async fn choose_analyser(
         .map_err(|e| e.to_string())?
         .canonicalize()
         .map_err(|e| e.to_string())?;
+    let _selection = state.begin()?;
     let display = adopt_analyser(&state, path.clone())?;
-    crate::settings::remember_analyser(&app, path);
+    state.custom_analyser.store(true, Ordering::Release);
+    crate::settings::remember_analyser(&app, path, false);
     Ok(Some(display))
 }
 
@@ -609,33 +577,84 @@ fn read_report(
     (None, coverage, false)
 }
 #[tauri::command]
+pub async fn local_tool_capabilities(
+    state: tauri::State<'_, AnalysisState>,
+) -> Result<LocalToolCapabilities, String> {
+    let executable = state.executable.lock().map_err(|e| e.to_string())?.clone();
+    let config = state
+        .options
+        .lock()
+        .map_err(|e| e.to_string())?
+        .config
+        .clone();
+    match executable {
+        Some(executable) => Ok(capabilities(&executable, config.as_deref()).await),
+        None => Ok(LocalToolCapabilities::default()),
+    }
+}
+
+#[tauri::command]
 pub async fn analyse_local(
     app: tauri::AppHandle,
     state: tauri::State<'_, AnalysisState>,
     workspace: tauri::State<'_, WorkspaceState>,
     workspace_id: String,
     path: String,
+    overrides: Option<LocalToolOverrides>,
 ) -> Result<ResultView, String> {
     let root = root(&workspace, &workspace_id)?;
     let input = resolve(&root, &path)?;
     if !input.is_file() || input.to_string_lossy().contains(',') {
         return Err("Choose one source file without a comma in its path".into());
     }
+    let _running = state.begin()?;
     let executable = state
         .executable
         .lock()
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or("Choose the installed ctrace executable in Settings first")?;
-    let _running = state.begin()?;
-    let receiver = state.child_cancellation()?.ok_or("Analysis was stopped")?;
-    let options = state.options.lock().map_err(|e| e.to_string())?.clone();
+    let mut receiver = state.child_cancellation()?.ok_or("Analysis was stopped")?;
+    let mut options = state.options.lock().map_err(|e| e.to_string())?.clone();
+    if let Some(overrides) = overrides {
+        options.overrides = tokio::select! {
+            _ = &mut receiver => return Err("Analysis was stopped".into()),
+            result = overrides.validate(&executable, options.config.as_deref()) => result?,
+        };
+    }
+    options.managed_bin =
+        crate::tools::managed_bin(&app, &executable, options.config.as_deref()).await;
     let started_at = crate::settings::now_unix();
+    let revision = source_fingerprint(&input);
     let mut view = run_analysis(&executable, &root, &input, &options, receiver).await?;
     let history = view.as_history(started_at, path, 1);
     view.run_id = history.id.clone();
+    let mut revisions = Revisions::new();
+    if !view.cancelled && view.report.is_some() {
+        record_revision(&mut revisions, &root, &input, revision);
+    }
+    remember_local(&app, &root, &view.run_id, &revisions);
     crate::settings::remember_local_run(&app, &root, history);
     Ok(view)
+}
+
+fn source_fingerprint(file: &Path) -> Option<(String, SystemTime)> {
+    let modified = file.metadata().ok()?.modified().ok()?;
+    let revision = document_revision(file)?;
+    (file.metadata().ok()?.modified().ok()? == modified).then_some((revision, modified))
+}
+
+fn record_revision(
+    revisions: &mut Revisions,
+    root: &Path,
+    file: &Path,
+    before: Option<(String, SystemTime)>,
+) {
+    if let Some((path, fingerprint)) = relative_path(root, file).zip(before) {
+        if source_fingerprint(file).as_ref() == Some(&fingerprint) {
+            revisions.insert(path, fingerprint.0);
+        }
+    }
 }
 
 pub(crate) async fn stop_process(child: &mut tokio::process::Child) -> Result<(), String> {
@@ -711,11 +730,18 @@ async fn run_analysis_with_database(
         }
     };
     let mut command = Command::new(executable);
+    if let Some(bin) = &options.managed_bin {
+        let system_path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(bin.clone()).chain(std::env::split_paths(&system_path));
+        let path = std::env::join_paths(paths).map_err(|error| error.to_string())?;
+        command.env("PATH", path);
+    }
     if let Some(config) = &options.config {
         command.arg("--config").arg(tool_path(config));
     } else {
         command.arg("--static");
     }
+    options.overrides.apply(&mut command);
     command.arg("--compile-commands").arg(tool_path(database));
     command
         .arg("--input")
@@ -956,24 +982,44 @@ pub async fn analyse_local_folder(
     state: tauri::State<'_, AnalysisState>,
     workspace: tauri::State<'_, WorkspaceState>,
     workspace_id: String,
+    overrides: Option<LocalToolOverrides>,
 ) -> Result<ResultView, String> {
     let root = root(&workspace, &workspace_id)?;
+    let _running = state.begin()?;
     let executable = state
         .executable
         .lock()
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or("Choose the installed ctrace executable in Settings first")?;
-    let _running = state.begin()?;
-    let options = state
+    let mut options = state
         .options
         .lock()
         .map_err(|error| error.to_string())?
         .clone();
+    if let Some(overrides) = overrides {
+        options.overrides = overrides
+            .validate(&executable, options.config.as_deref())
+            .await?;
+        if state.stopped.load(Ordering::Acquire) {
+            return Err("Analysis was stopped".into());
+        }
+    }
+    options.managed_bin =
+        crate::tools::managed_bin(&app, &executable, options.config.as_deref()).await;
     let started_at = crate::settings::now_unix();
     let run_id = uuid::Uuid::new_v4().to_string();
     let artifacts = artifact_root(&app)?.join(&run_id);
-    let mut view = run_folder(&state, &executable, &root, &options, &artifacts).await?;
+    let mut revisions = Revisions::new();
+    let mut view = run_folder(
+        &state,
+        &executable,
+        &root,
+        &options,
+        &artifacts,
+        &mut revisions,
+    )
+    .await?;
     view.run_id = run_id;
     let label = root
         .file_name()
@@ -981,6 +1027,7 @@ pub async fn analyse_local_folder(
         .unwrap_or_default();
     let completed = view.counts.as_ref().map_or(0, |counts| counts.completed);
     let history = view.as_history(started_at, label, completed);
+    remember_local(&app, &root, &view.run_id, &revisions);
     crate::settings::remember_local_run(&app, &root, history);
     Ok(view)
 }
@@ -991,7 +1038,9 @@ async fn run_folder(
     root: &Path,
     options: &AnalysisOptions,
     artifacts: &Path,
+    revisions: &mut Revisions,
 ) -> Result<ResultView, String> {
+    let started = SystemTime::now();
     state.publish_folder_progress(true, FolderCounts::default());
     let discovery = {
         let root = root.to_owned();
@@ -1063,6 +1112,9 @@ async fn run_folder(
             .compile_commands
             .as_deref()
             .or_else(|| index.get(file).map(PathBuf::as_path));
+        // A report for one source may also mention a different source in the
+        // folder. Exclude files touched since the first invocation could start.
+        let revision = source_fingerprint(file).filter(|(_, modified)| *modified <= started);
         let result = run_analysis_with_database(
             executable,
             root,
@@ -1106,6 +1158,9 @@ async fn run_folder(
         short_log |= append_log_preview(&mut stderr, &name, &result.stderr);
         if let Some(text) = &result.report {
             report.push(text);
+            if !result.cancelled {
+                record_revision(revisions, root, file, revision);
+            }
         }
         coverage.valid += result.coverage.valid;
         coverage.unavailable += result.coverage.unavailable;
@@ -1125,6 +1180,11 @@ async fn run_folder(
         }
     }
 
+    revisions.retain(|path, _| {
+        std::fs::metadata(root.join(path))
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| modified <= started)
+    });
     let cancelled = state.stopped.load(Ordering::Acquire);
     counts.skipped = counts.discovered - counts.completed - counts.failed;
     state.publish_folder_progress(false, counts);
@@ -1321,6 +1381,7 @@ mod tests {
             &root,
             &AnalysisOptions::default(),
             &artifacts,
+            &mut Revisions::new(),
         )
         .await
         .unwrap();
@@ -1377,6 +1438,7 @@ mod tests {
             &root,
             &AnalysisOptions::default(),
             &fixture.path().join("artifacts"),
+            &mut Revisions::new(),
         )
         .await
         .unwrap();
@@ -1525,6 +1587,7 @@ mod tests {
         let options = AnalysisOptions {
             config: Some(config.canonicalize().unwrap()),
             compile_commands: Some(database.canonicalize().unwrap()),
+            ..AnalysisOptions::default()
         };
         let result = run_analysis(&executable, dir.path(), &input, &options, receiver)
             .await
@@ -1644,17 +1707,29 @@ mod tests {
         let input = dir.path().join("main.c");
         std::fs::write(&input, "int main() {}").unwrap();
         let stored = executable.canonicalize().unwrap();
+        let overrides = LocalToolOverrides {
+            stack_limit: Some(65536),
+            smt_timeout_ms: Some(100),
+        }
+        .validate(&stored, None)
+        .await
+        .unwrap();
         let (_sender, receiver) = oneshot::channel();
         let result = run_analysis(
             &stored,
             dir.path(),
             &input.canonicalize().unwrap(),
-            &AnalysisOptions::default(),
+            &AnalysisOptions {
+                overrides,
+                ..AnalysisOptions::default()
+            },
             receiver,
         )
         .await
         .unwrap();
         assert_eq!(result.exit_code, Some(1));
+        assert!(result.stdout.contains("--stack-limit 65536"));
+        assert!(result.stdout.contains("--smt-timeout-ms 100"));
     }
     #[cfg(windows)]
     #[test]

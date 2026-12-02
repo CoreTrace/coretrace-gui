@@ -1,3 +1,4 @@
+import { msg } from "./i18n";
 import { parseFindings } from "./model";
 import type { Finding } from "./types";
 
@@ -45,11 +46,13 @@ export class ReportParser {
       this.worker.onmessage = ({ data }: MessageEvent<ParseResponse>) => {
         const request = this.pending.get(data.id);
         this.pending.delete(data.id);
-        if ("error" in data) request?.reject(new Error(data.error));
+        if ("error" in data) request?.reject(new Error(msg(data.error)));
         else request?.resolve(data.findings);
       };
       this.worker.onerror = () =>
-        this.reset(new Error("Le lecteur de rapports n’a pas pu démarrer."));
+        this.reset(
+          new Error(msg("Le lecteur de rapports n’a pas pu démarrer.")),
+        );
     }
     const worker = this.worker;
     const id = ++this.sequence;
@@ -70,7 +73,7 @@ export class ReportParser {
     });
   }
 
-  reset(reason = new Error("Lecture du rapport interrompue.")) {
+  reset(reason = new Error(msg("Lecture du rapport interrompue."))) {
     this.worker?.terminate();
     this.worker = undefined;
     for (const request of this.pending.values()) request.reject(reason);

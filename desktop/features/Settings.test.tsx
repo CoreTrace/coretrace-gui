@@ -1,3 +1,4 @@
+import { setLanguage } from "../i18n";
 import {
   act,
   cleanup,
@@ -8,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { desktop } from "../bridge";
+import { invalidateCoverage } from "../components/ToolCoverage";
 import { Settings } from "./Settings";
 import type { CloudModel } from "../useCloud";
 vi.mock("../bridge", () => ({
@@ -24,6 +26,8 @@ vi.mock("../bridge", () => ({
       Promise.resolve("/home/me/.local/share/CoreTrace/repositories"),
     ),
     openNotices: vi.fn(() => Promise.resolve()),
+    cloudUploadIgnoreRules: vi.fn(() => Promise.resolve("")),
+    saveCloudUploadIgnoreRules: vi.fn(() => Promise.resolve()),
     probeTools: vi.fn(() =>
       Promise.resolve([
         { name: "cppcheck", found: true },
@@ -49,6 +53,47 @@ function show(me: unknown, acceptGitHubLink = vi.fn()) {
     />,
   );
 }
+
+it("loads saved upload rules and allows clearing them for future uploads", async () => {
+  const savedRules =
+    "tohru-launcher\\mods\\mysticmod\\hoyomap\\icons\\801.png\n**/*.tmp";
+  vi.mocked(desktop.cloudUploadIgnoreRules).mockResolvedValueOnce(savedRules);
+  show(null);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Fichiers et dossiers à ignorer",
+  });
+  const save = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Enregistrer les règles",
+  });
+  await act(async () => {});
+  expect(input.value).toBe(savedRules);
+  expect(save.disabled).toBe(true);
+  await userEvent.clear(input);
+  await userEvent.click(save);
+  expect(desktop.saveCloudUploadIgnoreRules).toHaveBeenCalledWith("");
+  expect(screen.getByText("Règles enregistrées.")).toBeDefined();
+  expect(save.disabled).toBe(true);
+});
+
+it("retains the upload rule draft when native validation fails", async () => {
+  vi.mocked(desktop.saveCloudUploadIgnoreRules).mockRejectedValueOnce(
+    "Invalid cloud upload ignore rule on line 1.",
+  );
+  show(null);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Fichiers et dossiers à ignorer",
+  });
+  await act(async () => {});
+  fireEvent.change(input, { target: { value: "C:\\foo" } });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Enregistrer les règles" }),
+  );
+  expect(
+    await screen.findByText("Invalid cloud upload ignore rule on line 1."),
+  ).toBeDefined();
+  expect(input.value).toBe("C:\\foo");
+  expect(screen.queryByText("Règles enregistrées.")).toBeNull();
+});
 // The platform sets principal.name for API keys only, so every signed-in human
 // arrives with a null name. Falling back to "Non connecté" told the user they
 // were signed out while their session was live.
@@ -112,6 +157,27 @@ it("names the tools that are missing before the first run", async () => {
   expect(probe.textContent).toContain("aucun résultat");
 });
 
+it("names the failing tool’s prerequisite and shows when a retry repairs it", async () => {
+  invalidateCoverage();
+  vi.mocked(desktop.probeTools)
+    .mockResolvedValueOnce([
+      {
+        name: "flawfinder",
+        found: false,
+        action: "Installez Python 3 avec venv.",
+      },
+    ])
+    .mockResolvedValueOnce([
+      { name: "flawfinder", found: true, version: "2.0.20" },
+    ]);
+  show(null);
+  expect(await screen.findByText(/Installez Python 3 avec venv/)).toBeDefined();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Revérifier les outils" }),
+  );
+  expect(await screen.findByText(/✓ flawfinder · 2.0.20/)).toBeDefined();
+});
+
 it("opens the third-party licences from the About panel", async () => {
   // MIT, BSD and Unicode require their texts to reach the user with the app.
   show(null);
@@ -168,3 +234,25 @@ it.each(["cancel", "unmount", "timeout"] as const)(
     expect(accept).not.toHaveBeenCalled();
   },
 );
+
+it("changes interface language immediately and remembers it across settings visits", async () => {
+  const view = show(null);
+  try {
+    await userEvent.selectOptions(
+      screen.getByLabelText("Langue de l’interface"),
+      "ja",
+    );
+    expect(document.documentElement.lang).toBe("ja");
+    expect(localStorage.getItem("coretrace.language")).toBe("ja");
+    expect(screen.getByRole("heading", { name: "設定" })).toBeDefined();
+    view.unmount();
+    show(null);
+    const picker = screen.getByLabelText("表示言語");
+    expect((picker as HTMLSelectElement).value).toBe("ja");
+    await userEvent.selectOptions(picker, "en");
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeDefined();
+  } finally {
+    cleanup();
+    setLanguage("fr");
+  }
+});

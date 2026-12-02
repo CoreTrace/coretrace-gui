@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import { useEffect, useState } from "react";
 import { desktop, errorMessage, native } from "../bridge";
 
@@ -46,24 +47,26 @@ export function DesktopUpdate({
   return (
     <section
       className="notice update-notice"
-      aria-label="Mise à jour de CoreTrace"
+      aria-label={msg("Mise à jour de CoreTrace")}
     >
       <strong>CoreTrace {version}</strong>
       {stage === "available" && (
         <>
           <button onClick={() => void download(version)}>
-            Télécharger la mise à jour
+            {msg("Télécharger la mise à jour")}
           </button>
-          <button onClick={() => setVersion(null)}>Plus tard</button>
+          <button onClick={() => setVersion(null)}>{msg("Plus tard")}</button>
         </>
       )}
       {stage === "downloading" && (
         <>
           <span>
-            Téléchargement · {(progress.received / 1048576).toFixed(1)} Mio
+            {msg("Téléchargement · ")}
+            {(progress.received / 1048576).toFixed(1)}
+            {msg(" Mio")}
           </span>
           <progress
-            aria-label="Téléchargement de CoreTrace"
+            aria-label={msg("Téléchargement de CoreTrace")}
             value={progress.total ? progress.received : undefined}
             max={progress.total ?? undefined}
           />
@@ -73,11 +76,11 @@ export function DesktopUpdate({
         <>
           <span>
             {blocked
-              ? "Terminez l’opération en cours pour redémarrer."
-              : "Mise à jour prête. Vous pouvez continuer à travailler."}
+              ? msg("Terminez l’opération en cours pour redémarrer.")
+              : msg("Mise à jour prête. Vous pouvez continuer à travailler.")}
           </span>
           <button disabled={blocked} onClick={() => void restart(version)}>
-            Installer et redémarrer
+            {msg("Installer et redémarrer")}
           </button>
         </>
       )}

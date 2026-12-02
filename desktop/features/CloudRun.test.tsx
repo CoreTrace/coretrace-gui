@@ -26,16 +26,18 @@ afterEach(() => {
 function Harness({
   onFinished,
   workspace = "C:/work/app",
+  tools,
 }: {
   onFinished: (job: string) => void;
   workspace?: string;
+  tools?: string[];
 }) {
   const run = useCloudRun({ notify: vi.fn(), onFinished });
-  return <CloudRun run={run} workspace={workspace} org="alpha" />;
+  return <CloudRun run={run} workspace={workspace} org="alpha" tools={tools} />;
 }
 
-function show(onFinished = vi.fn()) {
-  render(<Harness onFinished={onFinished} />);
+function show(onFinished = vi.fn(), tools?: string[]) {
+  render(<Harness onFinished={onFinished} tools={tools} />);
   return onFinished;
 }
 
@@ -49,7 +51,8 @@ it("shows the cost and waits for explicit approval in the run panel", async () =
   });
   show();
   const price = await screen.findByText(/4\s?000 CTU/);
-  expect(price.textContent).toContain("Rien n’a encore été débité");
+  expect(price.textContent).toContain("Cette analyse coûtera");
+  await userEvent.click(screen.getByText("Détails du devis"));
   expect(
     screen.getByText(/Organisation : quoted-org.*Valable jusqu’au/),
   ).toBeDefined();
@@ -113,7 +116,20 @@ it("offers the run when nothing is happening", async () => {
   await userEvent.click(
     await screen.findByRole("button", { name: /Analyser dans le cloud/ }),
   );
+  // No selection sends no tools, so the platform chooses them as it always has.
   expect(desktop.startCloudRun).toHaveBeenCalledWith("C:/work/app", "alpha");
+});
+
+it("runs exactly the tools the reader chose", async () => {
+  vi.mocked(desktop.cloudRunStatus).mockResolvedValue({ phase: "idle" });
+  show(vi.fn(), ["ctrace", "python-analyzer-pro"]);
+  await userEvent.click(
+    await screen.findByRole("button", { name: /Analyser dans le cloud/ }),
+  );
+  expect(desktop.startCloudRun).toHaveBeenCalledWith("C:/work/app", "alpha", [
+    "ctrace",
+    "python-analyzer-pro",
+  ]);
 });
 
 it("opens the results once when the run finishes", async () => {

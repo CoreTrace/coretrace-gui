@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import { Send } from "lucide-react";
 import { version } from "../../package.json";
 import { useEffect, useMemo, useState } from "react";
@@ -58,7 +59,7 @@ export function truncate(log: string): string {
 }
 
 function kilobytes(n: number): string {
-  return n < 1024 ? `${n} o` : `${Math.round(n / 1024)} Ko`;
+  return n < 1024 ? msg("{0} o", n) : msg("{0} Ko", Math.round(n / 1024));
 }
 
 /**
@@ -196,33 +197,41 @@ export function ReportDialog({
   }
   return (
     <Dialog
-      title="Signaler l’échec d’un outil"
+      title={msg("Signaler l’échec d’un outil")}
       close={() => {
         if (!sending) onClose();
       }}
     >
       <p>
-        Sera envoyé : le journal {log !== output ? "tronqué" : "complet"} de
-        ctrace ({lines} lignes, {kilobytes(logSize)}), la version de ctrace,
-        votre système et la version de CoreTrace Desktop. Outils concernés :{" "}
+        {msg("Sera envoyé : le journal ")}
+        {log !== output ? msg("tronqué") : "complet"}
+        {msg(" de ctrace (")}
+        {lines}
+        {msg(" lignes, ")}
+        {kilobytes(logSize)}
+        {msg(
+          "), la version de ctrace, votre système et la version de CoreTrace Desktop. Outils concernés :",
+        )}{" "}
         <strong>{tools.join(", ")}</strong>.
       </p>
       <label>
-        Quelles librairies utilisez-vous dans votre projet ?
+        {msg("Quelles librairies utilisez-vous dans votre projet ?")}
         <textarea
           disabled={sending || !!receipt}
           rows={3}
           value={libraries}
           onChange={(e) => setLibraries(e.target.value)}
-          placeholder="SDL2, libcurl, un allocateur maison…"
+          placeholder={msg("SDL2, libcurl, un allocateur maison…")}
         />
       </label>
       <fieldset className="report-files">
         <legend>
-          Fournissez votre Makefile / CMakeLists.txt / configuration de build
+          {msg(
+            "Fournissez votre Makefile / CMakeLists.txt / configuration de build",
+          )}
         </legend>
-        {loading && <p role="status">Lecture des pièces jointes…</p>}
-        {!loading && files.length === 0 && <p>Aucun fichier joint.</p>}
+        {loading && <p role="status">{msg("Lecture des pièces jointes…")}</p>}
+        {!loading && files.length === 0 && <p>{msg("Aucun fichier joint.")}</p>}
         {fileWarnings.map((warning) => (
           <p key={warning} className="notice">
             {warning}
@@ -246,26 +255,32 @@ export function ReportDialog({
           disabled={sending || loading || !!receipt}
           onClick={() => void addFile()}
         >
-          Ajouter un fichier…
+          {msg("Ajouter un fichier…")}
         </button>
         <details onToggle={(event) => setPreviewOpen(event.currentTarget.open)}>
-          <summary>Voir le contenu exact à envoyer</summary>
+          <summary>{msg("Voir le contenu exact à envoyer")}</summary>
           {previewOpen && <pre>{preview}</pre>}
         </details>
         <p className={`small ${total > CAP ? "error" : "muted"}`}>
-          Total : {kilobytes(total)} sur {kilobytes(CAP)}
-          {total > CAP ? " — retirez une pièce jointe." : "."}
+          {msg("Total : ")}
+          {kilobytes(total)}
+          {msg(" sur ")}
+          {kilobytes(CAP)}
+          {total > CAP ? msg(" — retirez une pièce jointe.") : "."}
         </p>
       </fieldset>
       <p>
         <strong>
-          Ces données restent privées. Nous les examinons uniquement pour
-          améliorer et mettre à jour nos outils.
+          {msg(
+            "Ces données restent privées. Nous les examinons uniquement pour améliorer et mettre à jour nos outils.",
+          )}
         </strong>
       </p>
       {receipt && (
         <p role="status">
-          Rapport reçu · {receipt}. La confirmation locale peut être réessayée.
+          {msg("Rapport reçu · ")}
+          {receipt}
+          {msg(". La confirmation locale peut être réessayée.")}
         </p>
       )}
       {error && (
@@ -275,7 +290,7 @@ export function ReportDialog({
       )}
       <footer>
         <button disabled={sending} onClick={onClose}>
-          Fermer
+          {msg("Fermer")}
         </button>
         <button
           className="primary"
@@ -283,7 +298,11 @@ export function ReportDialog({
           onClick={() => void send()}
         >
           <Send size={15} />{" "}
-          {receipt ? "Enregistrer le reçu" : sending ? "Envoi…" : "Envoyer"}
+          {receipt
+            ? msg("Enregistrer le reçu")
+            : sending
+              ? msg("Envoi…")
+              : msg("Envoyer")}
         </button>
       </footer>
     </Dialog>

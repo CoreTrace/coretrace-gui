@@ -8,7 +8,7 @@ use std::{
 };
 use tauri_plugin_dialog::DialogExt;
 
-const MAX_FILE: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
@@ -38,12 +38,16 @@ pub struct Document {
 /// folder twice means wanting to work in it, not wanting two of it.
 pub fn activate(state: &WorkspaceState, path: PathBuf) -> Result<Workspace, String> {
     let path = path.canonicalize().map_err(|e| e.to_string())?;
+    activate_canonical(state, path).map(|(workspace, _)| workspace)
+}
+
+fn activate_canonical(state: &WorkspaceState, path: PathBuf) -> Result<(Workspace, bool), String> {
     if !path.is_dir() {
         return Err("Choose a folder".into());
     }
     let mut open = state.0.lock().map_err(|e| e.to_string())?;
     if let Some(existing) = open.iter().find(|w| w.path == path) {
-        return Ok(existing.clone());
+        return Ok((existing.clone(), false));
     }
     let workspace = Workspace {
         id: uuid::Uuid::new_v4().to_string(),
@@ -55,7 +59,7 @@ pub fn activate(state: &WorkspaceState, path: PathBuf) -> Result<Workspace, Stri
         path,
     };
     open.push(workspace.clone());
-    Ok(workspace)
+    Ok((workspace, true))
 }
 pub fn root(state: &WorkspaceState, id: &str) -> Result<PathBuf, String> {
     state
@@ -72,6 +76,69 @@ pub fn root(state: &WorkspaceState, id: &str) -> Result<PathBuf, String> {
 #[tauri::command]
 pub fn workspaces(state: tauri::State<'_, WorkspaceState>) -> Result<Vec<Workspace>, String> {
     Ok(state.0.lock().map_err(|e| e.to_string())?.clone())
+}
+
+pub(crate) fn linked_root(path: PathBuf) -> Option<PathBuf> {
+    // A symlink or junction installed in place of the chosen folder must not
+    // silently grant access to a different project.
+    let canonical = path.canonicalize().ok()?;
+    (canonical.as_os_str() == path.as_os_str() && canonical.is_dir()).then_some(canonical)
+}
+
+#[tauri::command]
+pub async fn open_report_workspace(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, WorkspaceState>,
+    cloud: tauri::State<'_, crate::cloud::Cloud>,
+    org_id: String,
+    job_id: String,
+) -> Result<Option<Workspace>, String> {
+    crate::cloud::segment(&org_id)?;
+    crate::cloud::segment(&job_id)?;
+    let api = cloud.base_url().await;
+    let folder = match crate::settings::report_workspace(&app, &api, &org_id, &job_id)? {
+        Some(path) => linked_root(path),
+        None => {
+            let open = state.0.lock().map_err(|e| e.to_string())?.clone();
+            let mut matching = open.into_iter().filter_map(|workspace| {
+                let folder = linked_root(workspace.path)?;
+                let directory = crate::diagnostics::directory(&app, &folder)?;
+                crate::diagnostics::matches_upload(&directory, &api, &org_id, &job_id)
+                    .then_some(folder)
+            });
+            match (matching.next(), matching.next()) {
+                (Some(folder), None) => linked_root(crate::settings::recover_report_workspace(
+                    &app, api, org_id, job_id, folder,
+                )?),
+                _ => None,
+            }
+        }
+    };
+    let Some(folder) = folder else {
+        return Ok(None);
+    };
+    let (workspace, opened) = activate_canonical(&state, folder)?;
+    if opened {
+        remember(&app, &state);
+    }
+    Ok(Some(workspace))
+}
+
+#[tauri::command]
+pub async fn remember_report_workspace(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, WorkspaceState>,
+    cloud: tauri::State<'_, crate::cloud::Cloud>,
+    org_id: String,
+    job_id: String,
+    workspace_id: String,
+) -> Result<(), String> {
+    crate::cloud::segment(&org_id)?;
+    crate::cloud::segment(&job_id)?;
+    let api = cloud.base_url().await;
+    let folder = linked_root(root(&state, &workspace_id)?)
+        .ok_or("The selected folder is no longer available")?;
+    crate::settings::remember_report_workspace(&app, api, org_id, job_id, folder)
 }
 
 #[derive(Serialize)]
@@ -216,8 +283,14 @@ fn read(path: &Path) -> Result<Document, String> {
     let revision = format!("{:x}", Sha256::digest(content.as_bytes()));
     Ok(Document { content, revision })
 }
+
+pub(crate) fn document_revision(path: &Path) -> Option<String> {
+    read(path).ok().map(|document| document.revision)
+}
 async fn git_read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = tokio::process::Command::new("git");
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
     command.current_dir(root).args(args).kill_on_drop(true);
     let output = tokio::time::timeout(std::time::Duration::from_secs(5), command.output())
         .await
@@ -249,6 +322,25 @@ fn git_origin(value: &str) -> Option<(String, String)> {
     ))
 }
 
+/// Return only the provider and repository name. An origin URL may contain credentials.
+#[tauri::command]
+pub async fn workspace_repository_origin(
+    state: tauri::State<'_, WorkspaceState>,
+    workspace_id: String,
+) -> Result<Option<(String, String)>, String> {
+    let folder = root(&state, &workspace_id)?;
+    let Ok(prefix) = git_read(&folder, &["rev-parse", "--show-prefix"]).await else {
+        return Ok(None);
+    };
+    if !String::from_utf8_lossy(&prefix).trim().is_empty() {
+        return Ok(None);
+    }
+    let Ok(remote) = git_read(&folder, &["config", "--get", "remote.origin.url"]).await else {
+        return Ok(None);
+    };
+    Ok(git_origin(String::from_utf8_lossy(&remote).trim()))
+}
+
 #[tauri::command]
 pub async fn verify_finding_source(
     state: tauri::State<'_, WorkspaceState>,
@@ -257,11 +349,21 @@ pub async fn verify_finding_source(
     repository: String,
     host: String,
     commit: String,
+    allow_other_head: Option<bool>,
 ) -> Result<Document, String> {
     let folder = root(&state, &workspace_id)?;
-    verify_revision(&folder, &path, &repository, &host, &commit).await
+    verify_revision_with_head(
+        &folder,
+        &path,
+        &repository,
+        &host,
+        &commit,
+        !allow_other_head.unwrap_or(false),
+    )
+    .await
 }
 
+#[cfg(test)]
 async fn verify_revision(
     root: &Path,
     path: &str,
@@ -269,10 +371,21 @@ async fn verify_revision(
     host: &str,
     commit: &str,
 ) -> Result<Document, String> {
+    verify_revision_with_head(root, path, repository, host, commit, true).await
+}
+
+async fn verify_revision_with_head(
+    root: &Path,
+    path: &str,
+    repository: &str,
+    host: &str,
+    commit: &str,
+    require_head: bool,
+) -> Result<Document, String> {
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("La plateforme n’a pas indiqué le commit analysé.".into());
     }
-    let document = read(&resolve(root, path)?)?;
+    let file = resolve(root, path)?;
     let prefix = git_read(root, &["rev-parse", "--show-prefix"]).await?;
     if !String::from_utf8_lossy(&prefix).trim().is_empty() {
         return Err("Ouvrez la racine du dépôt analysé.".into());
@@ -289,10 +402,10 @@ async fn verify_revision(
     }) {
         return Err("Ce dossier ne correspond pas au dépôt analysé.".into());
     }
-    let head = git_read(root, &["rev-parse", "HEAD"]).await?;
-    if !String::from_utf8_lossy(&head)
-        .trim()
-        .eq_ignore_ascii_case(commit)
+    if require_head
+        && !String::from_utf8_lossy(&git_read(root, &["rev-parse", "HEAD"]).await?)
+            .trim()
+            .eq_ignore_ascii_case(commit)
     {
         return Err("Ce dossier n’est pas positionné sur le commit analysé.".into());
     }
@@ -309,6 +422,7 @@ async fn verify_revision(
     let content = git_read(root, &["cat-file", "blob", &source]).await?;
     let content =
         String::from_utf8(content).map_err(|_| "Le fichier analysé n’est pas du texte UTF-8.")?;
+    let document = read(&file)?;
     if document.content.replace("\r\n", "\n") != content.replace("\r\n", "\n") {
         return Err("Le fichier local diffère de la version analysée.".into());
     }
@@ -482,6 +596,32 @@ fn save(path: &Path, content: &str, revision: &str) -> Result<Document, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_reopens_its_canonical_folder_and_rejects_missing_or_replaced_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let project = project.canonicalize().unwrap();
+        assert_eq!(linked_root(project.clone()), Some(project.clone()));
+        let mut alias = project.as_os_str().to_os_string();
+        alias.push("/.");
+        assert_eq!(linked_root(PathBuf::from(alias)), None);
+
+        let state = WorkspaceState::default();
+        let (first, opened) =
+            activate_canonical(&state, linked_root(project.clone()).unwrap()).unwrap();
+        assert!(opened);
+        let (reopened, opened) =
+            activate_canonical(&state, linked_root(project.clone()).unwrap()).unwrap();
+        assert!(!opened);
+        assert_eq!(first.id, reopened.id);
+
+        fs::remove_dir(&project).unwrap();
+        assert_eq!(linked_root(project.clone()), None);
+        fs::write(&project, "file").unwrap();
+        assert_eq!(linked_root(project), None);
+    }
     #[tokio::test]
     async fn finding_revisions_distinguish_same_paths_in_two_checkouts() {
         let dir = tempfile::tempdir().unwrap();

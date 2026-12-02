@@ -1,3 +1,4 @@
+import { msg } from "../i18n";
 import {
   forwardRef,
   useEffect,
@@ -11,8 +12,10 @@ import {
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
 import "monaco-editor/esm/vs/basic-languages/monaco.contribution";
+import { isMakefile } from "./makefile";
 // editor.api ships no features: without this Ctrl+F opens nothing.
 import "monaco-editor/esm/vs/editor/contrib/find/browser/findController";
+import "monaco-editor/esm/vs/editor/contrib/hover/browser/hoverContribution";
 import "monaco-editor/esm/vs/editor/contrib/toggleTabFocusMode/browser/toggleTabFocusMode";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import {
@@ -28,12 +31,59 @@ import {
   X,
 } from "lucide-react";
 import { desktop, errorMessage } from "../bridge";
+import { displayPath, pathLabel, workspaceLabel } from "../pathLabels";
 import { isLocalSource } from "../launch";
+import { workspaceRelativePath } from "../model";
 import { Dialog, useConfirm } from "../components/Dialog";
-import type { Document, Workspace } from "../types";
+import type {
+  Document,
+  Finding,
+  Workspace,
+  WorkspaceDiagnostics,
+} from "../types";
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 loader.config({ monaco });
+const diagnosticOwner = "coretrace";
+
+function findingMarkers(model: monaco.editor.ITextModel, findings: Finding[]) {
+  return findings.flatMap<monaco.editor.IMarkerData>((finding) => {
+    const line = finding.line;
+    if (!line || line > model.getLineCount()) return [];
+    const endLine = Math.max(
+      line,
+      Math.min(model.getLineCount(), finding.endLine ?? line),
+    );
+    const maxStart = model.getLineMaxColumn(line);
+    const maxEnd = model.getLineMaxColumn(endLine);
+    const startColumn = Math.min(
+      finding.startColumn ?? (model.getLineFirstNonWhitespaceColumn(line) || 1),
+      maxStart,
+    );
+    const endColumn = Math.min(finding.endColumn ?? maxEnd, maxEnd);
+    const empty = line === endLine && endColumn <= startColumn;
+    return [
+      {
+        startLineNumber: line,
+        endLineNumber: endLine,
+        startColumn:
+          empty && startColumn === maxStart
+            ? Math.max(1, maxStart - 1)
+            : startColumn,
+        endColumn: empty ? Math.min(startColumn + 1, maxEnd) : endColumn,
+        message: finding.message,
+        code: finding.rule || undefined,
+        source: finding.tool || "CoreTrace",
+        severity:
+          finding.level === "error" || finding.level === "critical"
+            ? monaco.MarkerSeverity.Error
+            : finding.level === "warning"
+              ? monaco.MarkerSeverity.Warning
+              : monaco.MarkerSeverity.Info,
+      },
+    ];
+  });
+}
 interface Tab extends Document {
   path: string;
   dirty: boolean;
@@ -59,47 +109,35 @@ interface Props {
   /** Reports which files are open, so returning to this folder finds them. */
   tabsChanged?: (paths: string[], active: string) => void;
   busy: boolean;
+  diagnostics?: WorkspaceDiagnostics;
   notify: (message: string) => void;
 }
-const language = (path: string) =>
-  ({
-    ts: "typescript",
-    tsx: "typescript",
-    js: "javascript",
-    jsx: "javascript",
-    py: "python",
-    rs: "rust",
-    c: "c",
-    h: "c",
-    cpp: "cpp",
-    cc: "cpp",
-    hpp: "cpp",
-    go: "go",
-    java: "java",
-    json: "json",
-    md: "markdown",
-    html: "html",
-    css: "css",
-    yaml: "yaml",
-    yml: "yaml",
-    sh: "shell",
-    toml: "ini",
-  })[path.split(".").pop() ?? ""] ?? "plaintext";
-
-function tabLabel(path: string, paths: string[]): string {
-  const segments = path.split("/");
-  for (let length = 1; length <= segments.length; length++) {
-    const suffix = segments.slice(-length).join("/");
-    if (
-      paths.every(
-        (other) =>
-          other === path || (!other.endsWith(`/${suffix}`) && other !== suffix),
-      )
-    ) {
-      return suffix;
-    }
-  }
-  return path;
+const languageByExtension: Record<string, string> = {
+  ts: "typescript",
+  tsx: "typescript",
+  js: "javascript",
+  jsx: "javascript",
+  py: "python",
+  rs: "rust",
+  c: "c",
+  h: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  hpp: "cpp",
+  go: "go",
+  java: "java",
+  json: "json",
+  md: "markdown",
+  html: "html",
+  css: "css",
+  yaml: "yaml",
+  yml: "yaml",
+  sh: "shell",
+  toml: "ini",
+};
+function language(path: string) {
+  if (isMakefile(path)) return "makefile";
+  return languageByExtension[path.split(".").pop() ?? ""] ?? "plaintext";
 }
 
 function Tree({
@@ -312,7 +350,7 @@ function Tree({
               }
             }}
           >
-            Précédent
+            {msg("Précédent")}
           </button>
           <span role="status">
             {displayedOffset + 1}–{displayedOffset + listing.entries.length} /{" "}
@@ -334,7 +372,7 @@ function Tree({
               }
             }}
           >
-            Suivant
+            {msg("Suivant")}
           </button>
         </div>
       )}
@@ -353,6 +391,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       dirtyChanged,
       run,
       busy,
+      diagnostics,
       notify,
       restore,
       tabsChanged,
@@ -367,7 +406,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     const paths = tabs.map((tab) => tab.path);
     const pathSignature = JSON.stringify(paths);
     const tabLabels = useMemo(
-      () => new Map(paths.map((path) => [path, tabLabel(path, paths)])),
+      () => new Map(paths.map((path) => [path, pathLabel(path, paths)])),
       [pathSignature],
     );
     const modelPath = (path: string) =>
@@ -441,6 +480,8 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     );
     const rootRef = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+    const [editorModel, setEditorModel] =
+      useState<monaco.editor.ITextModel | null>(null);
     const listeners = useRef<monaco.IDisposable[]>([]);
     const disposeListeners = () => {
       for (const listener of listeners.current) listener.dispose();
@@ -450,6 +491,110 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     const pendingLine = useRef<number | null>(null);
     const confirm = useConfirm();
     const tab = tabs.find((t) => t.path === active);
+    const windowsPaths = /^(?:\\\\|[a-z]:)/i.test(workspace.path);
+    const findingPathKey = (path: string) =>
+      windowsPaths ? path.toLowerCase() : path;
+    const findingsByPath = useMemo(() => {
+      const byPath = new Map<string, Finding[]>();
+      for (const finding of diagnostics?.findings ?? []) {
+        if (!finding.line) continue;
+        try {
+          const path = findingPathKey(
+            workspaceRelativePath(finding.path, workspace.path),
+          );
+          const findings = byPath.get(path);
+          if (findings) findings.push(finding);
+          else byPath.set(path, [finding]);
+        } catch {
+          // A report may mention files outside the workspace.
+        }
+      }
+      return byPath;
+    }, [diagnostics, workspace.path]);
+    const [diagnosticRefresh, refreshDiagnostics] = useState(0);
+    useEffect(() => {
+      if (!visible || !diagnostics) return;
+      const refresh = () => refreshDiagnostics((value) => value + 1);
+      const visibility = () => {
+        if (document.visibilityState === "visible") refresh();
+      };
+      window.addEventListener("focus", refresh);
+      document.addEventListener("visibilitychange", visibility);
+      return () => {
+        window.removeEventListener("focus", refresh);
+        document.removeEventListener("visibilitychange", visibility);
+      };
+    }, [visible, diagnostics]);
+    useLayoutEffect(() => {
+      const findings = findingsByPath.get(findingPathKey(active));
+      if (
+        !visible ||
+        !tab ||
+        tab.dirty ||
+        tab.conflict ||
+        !editorModel ||
+        editorModel !== getModel(active) ||
+        !diagnostics ||
+        !findings?.length
+      )
+        return;
+      if (
+        editorModel.getValue().replaceAll("\r\n", "\n") !==
+        tab.content.replaceAll("\r\n", "\n")
+      )
+        return;
+      const version = editorModel.getAlternativeVersionId();
+      const { scm } = diagnostics;
+      const verification = scm
+        ? desktop
+            .verifyFindingSource(
+              workspace.id,
+              active,
+              scm.repository,
+              scm.host,
+              scm.commit,
+              true,
+            )
+            .then((source) => source.revision === tab.revision)
+        : desktop.verifyDiagnosticFile(
+            workspace.id,
+            diagnostics.runId,
+            active,
+            tab.revision,
+          );
+      let current = true;
+      void verification
+        .then((verified) => {
+          if (
+            current &&
+            verified &&
+            !editorModel.isDisposed() &&
+            editor.current?.getModel() === editorModel &&
+            editorModel.getAlternativeVersionId() === version
+          ) {
+            monaco.editor.setModelMarkers(
+              editorModel,
+              diagnosticOwner,
+              findingMarkers(editorModel, findings),
+            );
+          }
+        })
+        .catch(() => {});
+      return () => {
+        current = false;
+        if (!editorModel.isDisposed())
+          monaco.editor.setModelMarkers(editorModel, diagnosticOwner, []);
+      };
+    }, [
+      visible,
+      tab,
+      active,
+      editorModel,
+      diagnostics,
+      findingsByPath,
+      refresh,
+      diagnosticRefresh,
+    ]);
     const dirty = tabs.some((t) => t.dirty);
     const alive = useRef(true);
     useEffect(() => {
@@ -597,7 +742,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               verified.content.replace(/\r\n/g, "\n"))
         ) {
           throw new Error(
-            "L’onglet affiche une autre révision. Fermez ou rechargez le fichier, puis réessayez.",
+            msg(
+              "L’onglet affiche une autre révision. Fermez ou rechargez le fichier, puis réessayez.",
+            ),
           );
         }
       }
@@ -683,7 +830,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     }, [active, visible]);
     const persist = async (target: Tab) => {
       if (savingRef.current)
-        throw new Error("Un enregistrement est déjà en cours.");
+        throw new Error(msg("Un enregistrement est déjà en cours."));
       savingRef.current = true;
       setSaving(true);
       try {
@@ -751,7 +898,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           setRefresh((old) => old + 1);
           setAllFiles(null);
           setRecovery(undefined);
-          notify("Copie du brouillon enregistrée.");
+          notify(msg("Copie du brouillon enregistrée."));
         } else {
           const disk = await desktop.read(workspace.id, target.path);
           if (action === "compare") {
@@ -789,6 +936,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       const checkpoint = () => {
         const path = activePath.current;
         const model = instance.getModel();
+        setEditorModel(model);
         if (
           path &&
           model &&
@@ -807,6 +955,8 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           if (!model || !path || model !== getModel(path)) return;
           const dirty =
             model.getAlternativeVersionId() !== savedVersions.current.get(path);
+          if (dirty && dirty !== dirtyPaths.current.has(path))
+            monaco.editor.setModelMarkers(model, diagnosticOwner, []);
           if (dirty === dirtyPaths.current.has(path)) return;
           if (dirty) dirtyPaths.current.add(path);
           else dirtyPaths.current.delete(path);
@@ -831,9 +981,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       if (
         closing.dirty &&
         !(await confirm(
-          "Abandonner les modifications ?",
-          `${path} contient des modifications non enregistrées.`,
-          "Abandonner",
+          msg("Abandonner les modifications ?"),
+          msg("{0} contient des modifications non enregistrées.", path),
+          msg("Abandonner"),
         ))
       )
         return;
@@ -855,6 +1005,14 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
         path ? dirtyPaths.current.has(path) : dirtyPaths.current.size > 0,
       saveDrafts,
     }));
+    useEffect(() => {
+      if (visible && active) {
+        rootRef.current
+          ?.querySelector('[role="tab"][aria-selected="true"]')
+          ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      }
+    }, [active, visible]);
+    const roots = workspaces?.length ? workspaces : [workspace];
     return (
       <div
         className={`ide ${explorerOpen ? "" : "explorer-closed"}`}
@@ -879,13 +1037,16 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
         >
           {visible &&
             explorerOpen &&
-            (workspaces?.length ? workspaces : [workspace]).map((w) => (
-              <section key={w.id} className="explorer-root">
+            roots.map((w) => (
+              <section
+                key={w.id}
+                className={`explorer-root${w.id === workspace.id ? " active-root" : ""}`}
+              >
                 <div className="explorer-heading">
                   <button
                     className="explorer-toggle"
                     aria-expanded={!collapsed[w.id]}
-                    aria-label={`${collapsed[w.id] ? "Déplier" : "Replier"} ${w.name}`}
+                    aria-label={`${collapsed[w.id] ? msg("Déplier") : msg("Replier")} ${workspaceLabel(w, roots)}`}
                     onClick={() =>
                       setCollapsed((all) => ({ ...all, [w.id]: !all[w.id] }))
                     }
@@ -897,15 +1058,24 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                     )}
                     <span
                       className={w.id === workspace.id ? "current" : undefined}
+                      aria-current={w.id === workspace.id ? "true" : undefined}
                     >
                       <FolderOpen size={14} />
-                      <span className="explorer-name">{w.name}</span>
+                      <span
+                        className="explorer-name"
+                        title={displayPath(w.path)}
+                      >
+                        {workspaceLabel(w, roots)}
+                      </span>
+                      {w.id === workspace.id && (
+                        <span className="sr-only">{msg("Projet actif")}</span>
+                      )}
                     </span>
                   </button>
                   {w.id === workspace.id && (
                     <button
                       className="icon"
-                      aria-label="Actualiser les fichiers"
+                      aria-label={msg("Actualiser les fichiers")}
                       onClick={() => {
                         setAllFiles(null);
                         setIndexError("");
@@ -942,14 +1112,39 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               aria-controls={`${quickId}-explorer`}
               aria-label={
                 explorerOpen
-                  ? "Masquer l’explorateur"
-                  : "Afficher l’explorateur"
+                  ? msg("Masquer l’explorateur")
+                  : msg("Afficher l’explorateur")
               }
               onClick={() => setExplorerOpen((open) => !open)}
             >
               <FolderOpen size={16} />
             </button>
-            <span title={workspace.path}>{workspace.name}</span>
+            {tab?.conflict && (
+              <>
+                <span className="sr-only" role="alert">
+                  {msg(
+                    "Le fichier a changé sur le disque. Votre brouillon est conservé.",
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="conflict-action"
+                  onClick={() => startRecovery(tab.path)}
+                >
+                  {msg("Résoudre le conflit")}
+                </button>
+              </>
+            )}
+            <div className="grow" />
+            <button
+              type="button"
+              disabled={saving || !tab?.dirty}
+              aria-keyshortcuts="Control+S Meta+S"
+              onClick={() => void save()}
+            >
+              <Save size={14} />
+              {saving ? msg("Enregistrement…") : msg("Enregistrer")}
+            </button>
             <button
               className="primary"
               disabled={busy || saving}
@@ -957,13 +1152,14 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 run(tab && isLocalSource(tab.path) ? tab.path : undefined)
               }
             >
-              <Play size={14} /> Analyser
+              <Play size={14} />
+              {msg(" Analyser")}
             </button>
           </div>
           <div
             className="editor-tabs"
             role="tablist"
-            aria-label="Fichiers ouverts"
+            aria-label={msg("Fichiers ouverts")}
           >
             {tabs.map((t) => (
               <div
@@ -1001,17 +1197,17 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   <FileCode2 size={14} />
                   {tabLabels.get(t.path)}
                   {t.dirty && (
-                    <span className="dirty-dot" aria-label="Modifié" />
+                    <span className="dirty-dot" aria-label={msg("Modifié")} />
                   )}
                   {t.conflict && (
-                    <span className="error" aria-label="Conflit">
+                    <span className="error" aria-label={msg("Conflit")}>
                       !
                     </span>
                   )}
                 </button>
                 <button
                   className="icon"
-                  aria-label={`Fermer ${t.path}`}
+                  aria-label={msg("Fermer {0}", t.path)}
                   onClick={() => void close(t.path)}
                 >
                   <X size={12} />
@@ -1021,29 +1217,6 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           </div>
           {tab ? (
             <>
-              <div className="editor-toolbar">
-                <span title={tab.path}>{tab.path}</span>
-                <div className="inline">
-                  <button
-                    disabled={saving || !tab.dirty}
-                    onClick={() => void save()}
-                  >
-                    <Save size={14} />
-                    {saving ? "Enregistrement…" : "Enregistrer"}
-                  </button>
-                </div>
-              </div>
-              {tab.conflict && (
-                <div className="notice inline">
-                  <span>
-                    Le fichier a changé sur le disque. Votre brouillon est
-                    conservé.
-                  </span>
-                  <button onClick={() => startRecovery(tab.path)}>
-                    Résoudre le conflit
-                  </button>
-                </div>
-              )}
               <Editor
                 path={modelPath(tab.path)}
                 language={language(tab.path)}
@@ -1052,7 +1225,13 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 theme="vs-dark"
                 onMount={mounted}
                 options={{
-                  ariaLabel: `Éditeur de ${tab.path}. ${navigator.userAgent.includes("Macintosh") ? "Ctrl+Maj+M" : "Ctrl+M"} pour déplacer le focus avec Tab.`,
+                  ariaLabel: msg(
+                    "Éditeur de {0}. {1} pour déplacer le focus avec Tab.",
+                    tab.path,
+                    navigator.userAgent.includes("Macintosh")
+                      ? msg("Ctrl+Maj+M")
+                      : "Ctrl+M",
+                  ),
                   automaticLayout: true,
                   fontSize: 13,
                   fontFamily: "'Cascadia Code', 'Consolas', monospace",
@@ -1065,8 +1244,9 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               <div className="editor-status">
                 <span>{language(tab.path)} · UTF-8</span>
                 <span>
-                  Ctrl/Cmd + S : enregistrer · Ctrl/Cmd + P : ouvrir un fichier
-                  · Ctrl/Cmd + F : rechercher
+                  {msg(
+                    "Ctrl/Cmd + S : enregistrer · Ctrl/Cmd + P : ouvrir un fichier · Ctrl/Cmd + F : rechercher",
+                  )}
                 </span>
               </div>
             </>
@@ -1074,16 +1254,17 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
             <div className="empty centered">
               <FileCode2 size={36} />
               <p>
-                Choisissez un fichier dans l’explorateur, ou Ctrl+P pour le
-                nommer.
+                {msg(
+                  "Choisissez un fichier dans l’explorateur, ou Ctrl+P pour le nommer.",
+                )}
               </p>
-              <span className="small muted">{workspace.path}</span>
+              <span className="small muted">{displayPath(workspace.path)}</span>
             </div>
           )}
         </section>
         {visible && recovery && (
           <Dialog
-            title="Résoudre le conflit"
+            title={msg("Résoudre le conflit")}
             close={() => {
               if (!recovering) setRecovery(undefined);
             }}
@@ -1097,11 +1278,11 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
             {recovery.disk && (
               <div className="conflict-comparison">
                 <label>
-                  Sur le disque
+                  {msg("Sur le disque")}
                   <textarea readOnly value={recovery.disk.content} />
                 </label>
                 <label>
-                  Votre brouillon
+                  {msg("Votre brouillon")}
                   <textarea
                     readOnly
                     value={getModel(recovery.path)?.getValue() ?? ""}
@@ -1110,7 +1291,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
               </div>
             )}
             <label>
-              Chemin relatif de la copie
+              {msg("Chemin relatif de la copie")}
               <input
                 value={recovery.copyPath}
                 onChange={(event) => {
@@ -1123,44 +1304,44 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 disabled={recovering}
                 onClick={() => setRecovery(undefined)}
               >
-                Annuler
+                {msg("Annuler")}
               </button>
               <button
                 disabled={recovering}
                 onClick={() => void recover("compare")}
               >
-                Comparer
+                {msg("Comparer")}
               </button>
               <button
                 disabled={recovering || !recovery.copyPath.trim()}
                 onClick={() => void recover("copy")}
               >
-                Enregistrer une copie
+                {msg("Enregistrer une copie")}
               </button>
               <button
                 disabled={recovering}
                 onClick={() => void recover("reload")}
               >
-                Recharger et abandonner le brouillon
+                {msg("Recharger et abandonner le brouillon")}
               </button>
             </footer>
           </Dialog>
         )}
         {quickOpen && visible && (
-          <Dialog title="Ouvrir un fichier" close={dismissQuick}>
+          <Dialog title={msg("Ouvrir un fichier")} close={dismissQuick}>
             <label className="search">
               <Search size={15} />
               <input
                 ref={quickInput}
                 role="combobox"
-                aria-label="Nom du fichier"
+                aria-label={msg("Nom du fichier")}
                 aria-controls={quickId}
                 aria-expanded="true"
                 aria-autocomplete="list"
                 aria-activedescendant={
                   matches[cursor] ? `${quickId}-${cursor}` : undefined
                 }
-                placeholder="Nom ou chemin…"
+                placeholder={msg("Nom ou chemin…")}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
@@ -1192,44 +1373,51 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                     quickInput.current?.focus();
                   }}
                 >
-                  Effacer
+                  {msg("Effacer")}
                 </button>
               )}
             </label>
             <span
               className="sr-only"
               role="status"
-              aria-label="Fichier sélectionné"
+              aria-label={msg("Fichier sélectionné")}
             >
               {quickAnnouncement}
             </span>
             {allFiles?.partial && (
               <p role="status" className="muted small">
-                Index partiel. Vous pouvez ouvrir un chemin relatif directement.
+                {msg(
+                  "Index partiel. Vous pouvez ouvrir un chemin relatif directement.",
+                )}
               </p>
             )}
             {directPath && !matches.includes(directPath) && (
               <button onClick={() => chooseQuick(directPath)}>
-                Ouvrir {directPath}
+                {msg("Ouvrir ")}
+                {directPath}
               </button>
             )}
             <div
               id={quickId}
               className="quick-open"
               role="listbox"
-              aria-label="Fichiers"
+              aria-label={msg("Fichiers")}
             >
               {indexError ? (
                 <p role="alert">
                   {indexError}{" "}
-                  <button onClick={() => setIndexError("")}>Réessayer</button>
+                  <button onClick={() => setIndexError("")}>
+                    {msg("Réessayer")}
+                  </button>
                 </p>
               ) : allFiles === null ? (
                 <p role="status" className="muted small">
-                  Lecture du dossier…
+                  {msg("Lecture du dossier…")}
                 </p>
               ) : matches.length === 0 ? (
-                <p className="muted small">Aucun fichier ne correspond.</p>
+                <p className="muted small">
+                  {msg("Aucun fichier ne correspond.")}
+                </p>
               ) : (
                 matches.map((path, i) => (
                   <button

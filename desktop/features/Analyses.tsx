@@ -1,5 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { displayPath } from "../pathLabels";
+import { msg } from "../i18n";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CloudRun } from "./CloudRun";
+import { describeLocalRun } from "../localRunStatus";
 import {
   ArrowLeft,
   FileCode2,
@@ -11,27 +14,23 @@ import {
 } from "lucide-react";
 import { desktop, errorMessage } from "../bridge";
 import { useConfirm } from "../components/Dialog";
-import {
-  billed,
-  date,
-  duration,
-  number,
-  outcome,
-  terminal,
-  typicalSeconds,
-} from "../model";
+import { billed, date, duration, number, terminal } from "../model";
 import type { CloudModel } from "../useCloud";
 import type { CloudRunModel } from "../useCloudRun";
 import type {
   Finding,
   FindingSource,
+  SourceExcerpt,
   Job,
+  LocalFolderProgress,
   LocalResult,
   LocalRun,
   Repository,
   Workspace,
 } from "../types";
 import { CloudResourceNotice, JobHistory } from "./Dashboard";
+import { HistoryRows } from "./HistoryRows";
+import { JobOutcomeBadge, LocalOutcomeBadge } from "./RunOutcome";
 import { ReportCache } from "../reportCache";
 import { ReportParser } from "../reportParser";
 import { ReportDialog } from "./ReportDialog";
@@ -79,12 +78,30 @@ const MARK: Record<string, { letter: string; label: string }> = {
   info: { letter: "N", label: "Information" },
 };
 
+type SourcePreview =
+  | { kind: "loading" }
+  | { kind: "ready"; excerpt: SourceExcerpt }
+  | { kind: "unavailable"; reason: string };
+
+type FindingPreview = (
+  path: string,
+  line: number,
+  source: FindingSource,
+) => Promise<SourceExcerpt>;
+type LinkUpload = (
+  path: string,
+  line: number,
+  source: Extract<FindingSource, { kind: "upload" }>,
+  useActive: boolean,
+) => Promise<SourceExcerpt | null>;
+
 type FindingsView = {
   search: string;
   severity: string;
   tool: string;
   page: number;
   selected: string;
+  preview?: SourcePreview;
 };
 
 const defaultView = (): FindingsView => ({
@@ -111,19 +128,62 @@ function findingKey(finding: Finding): string {
 export function Findings({
   findings,
   open,
+  preview,
+  linkFolder,
+  workspaceName,
   loading = false,
   view,
   restoreFocus = 0,
+  restorePosition,
 }: {
   findings: Finding[];
   open: (path: string, line: number) => void;
+  preview?: (path: string, line: number) => Promise<SourceExcerpt>;
+  linkFolder?: (
+    path: string,
+    line: number,
+    useActive: boolean,
+  ) => Promise<SourceExcerpt | null>;
+  workspaceName?: string;
   /** Reports are fetched per run; placeholders stand in until they arrive. */
   loading?: boolean;
   view?: FindingsView;
   restoreFocus?: number;
+  restorePosition?: () => void;
 }) {
-  const [filters, setFilters] = useState(() => view ?? defaultView());
+  const [filters, setFilters] = useState(() =>
+    view
+      ? {
+          ...view,
+          preview: undefined,
+        }
+      : defaultView(),
+  );
   const { search, severity, tool, page, selected } = filters;
+  const filterRef = useRef(filters);
+  filterRef.current = filters;
+  const previewRequest = useRef(0);
+  const restorePreview = useRef(view?.selected);
+  useEffect(
+    () => () => {
+      previewRequest.current++;
+      restorePreview.current = filterRef.current.selected;
+    },
+    [],
+  );
+  const selectionAnchor = useRef<{ element: HTMLElement; top: number } | null>(
+    null,
+  );
+  const lastList = useRef({ findings, selectedVisible: false });
+  useLayoutEffect(() => {
+    const anchor = selectionAnchor.current;
+    selectionAnchor.current = null;
+    const container = section.current?.closest(".main-content");
+    if (anchor && container && anchor.element.isConnected) {
+      container.scrollTop +=
+        anchor.element.getBoundingClientRect().top - anchor.top;
+    }
+  }, [selected]);
   const section = useRef<HTMLElement>(null);
   const restored = useRef(0);
   const tools = useMemo(
@@ -132,9 +192,62 @@ export function Findings({
     [findings],
   );
   const update = (patch: Partial<FindingsView>) => {
-    const next = { ...filters, ...patch };
+    const next = { ...filterRef.current, ...patch };
+    filterRef.current = next;
     if (view) Object.assign(view, next);
     setFilters(next);
+  };
+  const inspect = (finding: Finding, key: string) => {
+    if (!finding.line) return;
+    if (!preview) {
+      update({ selected: key });
+      open(finding.path, finding.line);
+      return;
+    }
+    const request = ++previewRequest.current;
+    update({ selected: key, preview: { kind: "loading" } });
+    void preview(finding.path, finding.line).then(
+      (excerpt) => {
+        if (request === previewRequest.current)
+          update({ preview: { kind: "ready", excerpt } });
+      },
+      (error) => {
+        if (request === previewRequest.current)
+          update({
+            preview: { kind: "unavailable", reason: errorMessage(error) },
+          });
+      },
+    );
+  };
+  // A file can change in the editor while the report is off screen.
+  useEffect(() => {
+    const key = restorePreview.current;
+    if (!key || !preview) return;
+    if (key !== selected) {
+      restorePreview.current = undefined;
+      return;
+    }
+    const finding = findings.find((item) => findingKey(item) === key);
+    if (finding) {
+      restorePreview.current = undefined;
+      inspect(finding, key);
+    }
+  }, [findings, selected, preview]);
+  const associate = async (finding: Finding, useActive: boolean) => {
+    if (!linkFolder || !finding.line) return;
+    const request = ++previewRequest.current;
+    const previous = filterRef.current.preview;
+    update({ preview: { kind: "loading" } });
+    try {
+      const excerpt = await linkFolder(finding.path, finding.line, useActive);
+      if (request === previewRequest.current)
+        update({ preview: excerpt ? { kind: "ready", excerpt } : previous });
+    } catch (error) {
+      if (request === previewRequest.current)
+        update({
+          preview: { kind: "unavailable", reason: errorMessage(error) },
+        });
+    }
   };
   const query = search.trim().toLowerCase();
   const { groups, matchCount } = useMemo(() => {
@@ -170,6 +283,28 @@ export function Findings({
   const currentPage = Math.min(page, lastPage);
   const start = currentPage * FINDINGS_PER_PAGE;
   const end = Math.min(start + FINDINGS_PER_PAGE, matchCount);
+  useLayoutEffect(() => {
+    const selectedVisible = !!section.current?.querySelector(
+      '[data-selected="true"]',
+    );
+    const previous = lastList.current;
+    lastList.current = { findings, selectedVisible };
+    if (
+      previous.findings === findings ||
+      !previous.selectedVisible ||
+      selectedVisible
+    )
+      return;
+    for (const group of groups) {
+      const row = group.findings.findIndex(
+        (finding) => findingKey(finding) === selected,
+      );
+      if (row === -1) continue;
+      const selectedPage = Math.floor((group.start + row) / FINDINGS_PER_PAGE);
+      if (selectedPage !== currentPage) update({ page: selectedPage });
+      break;
+    }
+  }, [findings, groups, currentPage, selected]);
   useEffect(() => {
     if (!restoreFocus || restored.current === restoreFocus || !selected) return;
     const target = section.current?.querySelector<HTMLButtonElement>(
@@ -177,7 +312,8 @@ export function Findings({
     );
     if (target) {
       restored.current = restoreFocus;
-      target.focus();
+      target.focus({ preventScroll: true });
+      restorePosition?.();
       return;
     }
     for (const group of groups) {
@@ -189,49 +325,49 @@ export function Findings({
       if (selectedPage !== currentPage) update({ page: selectedPage });
       break;
     }
-  }, [groups, currentPage, restoreFocus, selected]);
+  }, [groups, currentPage, restoreFocus, restorePosition, selected]);
   const filtered = !!(query || severity || tool);
   return (
     <section ref={section}>
       <div className="section-heading">
         <h2>
-          Résultats{" "}
+          {msg("Résultats")}{" "}
           <span className="muted">
             {loading && !findings.length
               ? "…"
               : filtered
-                ? `${matchCount} sur ${findings.length}`
+                ? msg("{0} sur {1}", matchCount, findings.length)
                 : findings.length}
           </span>
         </h2>
         <label className="search">
           <Search size={15} />
           <input
-            aria-label="Filtrer les résultats"
-            placeholder="Fichier, règle, message…"
+            aria-label={msg("Filtrer les résultats")}
+            placeholder={msg("Fichier, règle, message…")}
             value={search}
             onChange={(e) => update({ search: e.target.value, page: 0 })}
           />
         </label>
         <select
-          aria-label="Filtrer par sévérité"
+          aria-label={msg("Filtrer par sévérité")}
           value={severity}
           onChange={(e) => update({ severity: e.target.value, page: 0 })}
         >
-          <option value="">Toutes les sévérités</option>
+          <option value="">{msg("Toutes les sévérités")}</option>
           {Object.entries(GROUP).map(([level, title]) => (
             <option key={level} value={level}>
-              {title}
+              {msg(title)}
             </option>
           ))}
         </select>
         {tools.length > 0 && (
           <select
-            aria-label="Filtrer par outil"
+            aria-label={msg("Filtrer par outil")}
             value={tool}
             onChange={(e) => update({ tool: e.target.value, page: 0 })}
           >
-            <option value="">Tous les outils</option>
+            <option value="">{msg("Tous les outils")}</option>
             {tools.map((name) => (
               <option key={name}>{name}</option>
             ))}
@@ -243,28 +379,30 @@ export function Findings({
               update({ search: "", severity: "", tool: "", page: 0 })
             }
           >
-            Effacer le filtre
+            {msg("Effacer le filtre")}
           </button>
         )}
       </div>
-      {loading &&
-        [0, 1, 2].map((i) => (
-          <article
-            className="finding placeholder"
-            key={`placeholder-${i}`}
-            aria-hidden="true"
-          >
-            <div className="inline">
-              <span className="mark skeleton" />
-              <span className="skeleton line short" />
-            </div>
-            <p className="skeleton line" />
-          </article>
-        ))}
+      {loading && !findings.length && (
+        <div className="findings-loading">
+          <p role="status" className="muted small">
+            {msg("Chargement des résultats des outils…")}
+          </p>
+          {[0, 1, 2].map((i) => (
+            <article className="finding placeholder" key={i} aria-hidden="true">
+              <div className="inline">
+                <span className="mark skeleton" />
+                <span className="skeleton line short" />
+              </div>
+              <p className="skeleton line" />
+            </article>
+          ))}
+        </div>
+      )}
       {lastPage > 0 && (
         <nav
           className="findings-pagination inline"
-          aria-label="Pagination des résultats"
+          aria-label={msg("Pagination des résultats")}
         >
           <button
             type="button"
@@ -273,10 +411,12 @@ export function Findings({
               if (currentPage > 0) update({ page: currentPage - 1 });
             }}
           >
-            Précédent
+            {msg("Précédent")}
           </button>
           <span className="muted small" role="status">
-            {start + 1}–{end} sur {matchCount}
+            {start + 1}–{end}
+            {msg(" sur ")}
+            {matchCount}
           </span>
           <button
             type="button"
@@ -285,7 +425,7 @@ export function Findings({
               if (currentPage < lastPage) update({ page: currentPage + 1 });
             }}
           >
-            Suivant
+            {msg("Suivant")}
           </button>
         </nav>
       )}
@@ -296,10 +436,14 @@ export function Findings({
         return (
           <div className="finding-group" key={level}>
             <h3 className="muted small">
-              {GROUP[level]} · {group.length}
+              {msg(GROUP[level])} · {group.length}
             </h3>
             {group.slice(first, last).map((f, i) => {
               const key = findingKey(f);
+              const excerpt =
+                filters.preview?.kind === "ready"
+                  ? filters.preview.excerpt
+                  : undefined;
               return (
                 <article
                   className={`finding ${f.level}`}
@@ -308,28 +452,43 @@ export function Findings({
                   <div className="inline">
                     <span
                       className={`mark ${f.level}`}
-                      title={MARK[f.level]?.label ?? f.level}
-                      aria-label={MARK[f.level]?.label ?? f.level}
+                      title={msg(MARK[f.level]?.label ?? f.level)}
+                      aria-label={msg(MARK[f.level]?.label ?? f.level)}
                     >
                       {MARK[f.level]?.letter ?? f.level.charAt(0).toUpperCase()}
                     </span>
-                    {f.path ? (
+                    {f.path && f.line ? (
                       <button
                         type="button"
                         className="text-button location"
                         data-selected={selected === key}
                         aria-current={selected === key ? "true" : undefined}
-                        title="Ouvrir dans l’éditeur"
-                        onClick={() => {
-                          update({ selected: key });
-                          open(f.path, f.line);
+                        aria-expanded={preview ? selected === key : undefined}
+                        title={
+                          preview
+                            ? msg("Afficher la source dans le rapport")
+                            : msg("Ouvrir dans l’éditeur")
+                        }
+                        onClick={(event) => {
+                          if (selected !== key) {
+                            selectionAnchor.current = {
+                              element: event.currentTarget,
+                              top: event.currentTarget.getBoundingClientRect()
+                                .top,
+                            };
+                          }
+                          inspect(f, key);
                         }}
                       >
                         <FileCode2 size={13} />
-                        {f.path}:{f.line}
+                        {displayPath(f.path)}:{f.line}
                       </button>
                     ) : (
-                      <strong>Sans emplacement</strong>
+                      <strong>
+                        {f.path
+                          ? msg("{0} · Ligne non indiquée", displayPath(f.path))
+                          : msg("Sans emplacement")}
+                      </strong>
                     )}
                     <span className="muted small">
                       {f.tool} {f.rule}
@@ -337,17 +496,121 @@ export function Findings({
                     {f.origin && <span className="badge">{f.origin}</span>}
                   </div>
                   <p>{f.message}</p>
+                  {preview && selected === key && filters.preview && (
+                    <section
+                      className="finding-source"
+                      aria-label={msg("Source de {0}", displayPath(f.path))}
+                    >
+                      {filters.preview.kind === "loading" ? (
+                        <p role="status">{msg("Vérification de la source…")}</p>
+                      ) : filters.preview.kind === "unavailable" ? (
+                        <p role="status">
+                          {!linkFolder && msg("Extrait indisponible. ")}
+                          {filters.preview.reason}
+                        </p>
+                      ) : (
+                        excerpt && (
+                          <>
+                            <p className="finding-source-label">
+                              {excerpt.project} ·{" "}
+                              {excerpt.revision
+                                ? msg(
+                                    "Commit {0}",
+                                    excerpt.revision.slice(0, 12),
+                                  )
+                                : excerpt.matchesAnalysis === true
+                                  ? msg(
+                                      "Fichier identique à la version analysée",
+                                    )
+                                  : excerpt.matchesAnalysis === false
+                                    ? msg(
+                                        "Copie locale actuelle · la ligne peut avoir changé",
+                                      )
+                                    : msg("Fichier actuel du projet")}
+                            </p>
+                            <pre
+                              aria-label={msg(
+                                "Extrait, ligne signalée {0}",
+                                excerpt.line,
+                              )}
+                              tabIndex={0}
+                            >
+                              {excerpt.lines.map((text, index) => {
+                                const line = excerpt.firstLine + index;
+                                const highlighted = line === f.line;
+                                return (
+                                  <span
+                                    key={line}
+                                    className={
+                                      highlighted
+                                        ? "source-excerpt-line highlighted"
+                                        : "source-excerpt-line"
+                                    }
+                                  >
+                                    <span
+                                      className="source-gutter"
+                                      aria-label={
+                                        highlighted
+                                          ? msg("Ligne {0} signalée", line)
+                                          : undefined
+                                      }
+                                    >
+                                      {line}
+                                    </span>
+                                    <code>{text || " "}</code>
+                                  </span>
+                                );
+                              })}
+                            </pre>
+                          </>
+                        )
+                      )}
+                      {filters.preview.kind !== "loading" && (
+                        <div className="inline">
+                          {(!linkFolder ||
+                            filters.preview.kind === "ready") && (
+                            <button
+                              className="text-button"
+                              onClick={() => f.line && open(f.path, f.line)}
+                            >
+                              {msg("Ouvrir dans l’éditeur")}
+                            </button>
+                          )}
+                          {linkFolder &&
+                            filters.preview.kind === "unavailable" &&
+                            workspaceName && (
+                              <button onClick={() => void associate(f, true)}>
+                                {msg(
+                                  "Associer le dossier ouvert « {0} »",
+                                  workspaceName,
+                                )}
+                              </button>
+                            )}
+                          {linkFolder && (
+                            <button
+                              className="text-button"
+                              onClick={() => void associate(f, false)}
+                            >
+                              {filters.preview.kind === "ready"
+                                ? msg("Changer de dossier associé")
+                                : msg("Choisir le dossier du projet")}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  )}
                 </article>
               );
             })}
           </div>
         );
       })}
-      {!loading && !matchCount && (
+      {(!loading || findings.length > 0) && !matchCount && (
         <p className="muted">
           {findings.length
-            ? "Aucun résultat ne correspond au filtre."
-            : "Aucun problème signalé dans les rapports chargés."}
+            ? msg("Aucun résultat ne correspond au filtre.")
+            : msg("Aucun problème signalé dans les rapports chargés.")}
         </p>
       )}
     </section>
@@ -357,24 +620,30 @@ export function Findings({
 function JobDetail({
   initial,
   cache,
-  uploadedSource,
+  linkUpload,
+  workspaceName,
   view,
   restoreFocus,
+  restorePosition,
   cloud,
   close,
   notify,
   open,
+  preview,
   rerun,
 }: {
   initial: Job;
   cache: ReportCache;
-  uploadedSource?: Workspace;
+  linkUpload?: LinkUpload;
+  workspaceName?: string;
   view: FindingsView;
   restoreFocus: number;
+  restorePosition?: () => void;
   cloud: CloudModel;
   close: () => void;
   notify: (message: string) => void;
   open: (path: string, line: number, source: FindingSource) => void;
+  preview?: FindingPreview;
   rerun: (repo: Repository, ref: string) => void;
 }) {
   const [job, setJob] = useState(initial);
@@ -477,11 +746,12 @@ function JobDetail({
   const validReports = job.runs.filter(
     (run) => reports[run.id]?.kind === "valid",
   ).length;
-  const pendingReports =
-    finished &&
-    job.runs.some(
-      (run) => !reports[run.id] || reports[run.id].kind === "loading",
-    );
+  const pendingCount = finished
+    ? job.runs.filter(
+        (run) => !reports[run.id] || reports[run.id].kind === "loading",
+      ).length
+    : 0;
+  const pendingReports = pendingCount > 0;
   const source: FindingSource =
     job.source?.kind === "scm" &&
     job.source.repo_full_name &&
@@ -493,18 +763,18 @@ function JobDetail({
           host: job.source.provider_host,
           commit: job.source.commit_sha,
         }
-      : uploadedSource
-        ? { kind: "workspace", workspace: uploadedSource }
-        : { kind: "unknown" };
+      : job.source?.kind === "scm"
+        ? { kind: "unknown" }
+        : { kind: "upload", orgId: cloud.org, jobId: job.id };
   const repository = cloud.repositories.find(
     (r) => r.full_name === job.source?.repo_full_name,
   );
   const cancel = async () => {
     if (
       !(await confirm(
-        "Annuler cette analyse ?",
-        "Les CTU déjà consommés restent facturés.",
-        "Arrêter l’analyse",
+        msg("Annuler cette analyse ?"),
+        msg("Les CTU déjà consommés restent facturés."),
+        msg("Arrêter l’analyse"),
       ))
     )
       return;
@@ -519,11 +789,13 @@ function JobDetail({
     <>
       <button className="text-button" onClick={close}>
         <ArrowLeft size={16} />
-        Toutes les analyses
+        {msg("Toutes les analyses")}
       </button>
       <div className="page-heading">
         <div>
-          <h1>{job.source?.repo_full_name ?? job.label ?? "Analyse cloud"}</h1>
+          <h1 data-report-title="cloud" tabIndex={-1}>
+            {job.source?.repo_full_name ?? job.label ?? msg("Analyse cloud")}
+          </h1>
           <p>
             {[
               job.source?.provider_host,
@@ -535,21 +807,22 @@ function JobDetail({
               .join(" · ")}
           </p>
         </div>
-        <span className={`badge ${job.conclusion ?? job.status}`}>
-          {outcome(job)}
-        </span>
+        <JobOutcomeBadge job={job} />
       </div>
       <div className="analysis-summary">
-        <span>{number(billed(job))} CTU facturés</span>
+        <span>
+          {number(billed(job))}
+          {msg(" CTU facturés")}
+        </span>
         <span>{duration(job)}</span>
         <span>
           {job.runs.filter((r) => r.finished_at).length} / {job.runs.length}{" "}
-          outils terminés
+          {msg("outils terminés")}
         </span>
         {!finished && (
           <button onClick={() => void cancel()}>
             <Square size={13} />
-            Annuler
+            {msg("Annuler")}
           </button>
         )}
         {finished && repository?.enabled && (
@@ -564,44 +837,63 @@ function JobDetail({
             }
           >
             <Play size={13} />
-            Relancer
+            {msg("Relancer")}
           </button>
         )}
       </div>
       {pollError && (
         <p role="alert" className="error">
-          {pollError} · Nouvelle tentative automatique.
+          {pollError}
+          {msg(" · Nouvelle tentative automatique.")}
         </p>
       )}
       {job.rejection_reason && (
         <p className="error">
-          La plateforme a refusé l’analyse : {job.rejection_reason}
+          {msg("La plateforme a refusé l’analyse : ")}
+          {job.rejection_reason}
         </p>
       )}
       {job.conclusion === "capped" && (
         <p className="notice">
-          Le plafond CTU a été atteint. Les résultats peuvent être incomplets.
+          {msg(
+            "Le plafond CTU a été atteint. Les résultats peuvent être incomplets.",
+          )}
         </p>
       )}
       {!finished && (
         <div className="notice inline">
           <LoaderCircle size={16} className="spin" />
-          L’analyse est en cours. Les résultats seront chargés à sa fin.
+          {msg(
+            "L’analyse est en cours. Les résultats seront chargés à sa fin.",
+          )}
         </div>
       )}
 
       {finished && job.runs.length > 0 && (
         <p className="muted small" role="status">
-          {validReports} / {job.runs.length} rapports d’outils valides
+          {validReports} / {job.runs.length}
+          {msg(" rapports d’outils valides")}
+          {pendingReports && msg(" · En attente : {0}", pendingCount)}
         </p>
       )}
       {(validReports > 0 || pendingReports) && (
         <Findings
           findings={findings}
           open={(path, line) => open(path, line, source)}
+          preview={
+            preview ? (path, line) => preview(path, line, source) : undefined
+          }
+          linkFolder={
+            source.kind === "upload" && linkUpload
+              ? (path, line, useActive) =>
+                  linkUpload(path, line, source, useActive)
+              : undefined
+          }
+          workspaceName={workspaceName}
           loading={pendingReports}
           view={view}
           restoreFocus={restoreFocus}
+          restorePosition={restorePosition}
         />
       )}
       {finished &&
@@ -612,24 +904,29 @@ function JobDetail({
           if (report.kind === "absent")
             return (
               <p className="muted small" key={run.id}>
-                {run.tool} · Outil annulé avant exécution.
+                {run.tool}
+                {msg(" · Outil annulé avant exécution.")}
               </p>
             );
           return (
             <p className="error small" key={run.id}>
               {run.tool} ·{" "}
               {report.kind === "unreadable"
-                ? "Rapport illisible"
-                : "Rapport indisponible"}{" "}
+                ? msg("Rapport illisible")
+                : msg("Rapport indisponible")}{" "}
               · {report.reason}{" "}
               <button onClick={() => void fetchReport(run)}>
-                Réessayer {run.tool}
+                {msg("Réessayer ")}
+                {run.tool}
               </button>
             </p>
           );
         })}
       <details className="tool-runs">
-        <summary>Exécution des outils · {job.runs.length}</summary>
+        <summary>
+          {msg("Exécution des outils · ")}
+          {job.runs.length}
+        </summary>
         {job.runs.map((run) => (
           <div className="tool-run" key={run.id}>
             <strong>{run.tool}</strong>
@@ -637,8 +934,9 @@ function JobDetail({
             <span>{number(run.billed_ctu)} CTU</span>
             {run.execution_outcome === "tool_error" && (
               <p className="error">
-                L’outil a échoué. Consultez son rapport lorsqu’il est
-                disponible.
+                {msg(
+                  "L’outil a échoué. Consultez son rapport lorsqu’il est disponible.",
+                )}
               </p>
             )}
           </div>
@@ -657,11 +955,15 @@ export function Analyses({
   clearDraft,
   notify,
   openFinding,
-  uploadedSource,
+  previewFinding,
+  linkUpload,
   visible = true,
   restoreFocus = 0,
+  restorePosition,
   local,
+  localWorkspace,
   localRunning,
+  localProgress,
   launchBusy,
   activity,
   retryLocal,
@@ -689,11 +991,15 @@ export function Analyses({
   clearDraft: () => void;
   notify: (message: string) => void;
   openFinding: (path: string, line: number, source: FindingSource) => void;
-  uploadedSource?: Workspace;
+  previewFinding?: FindingPreview;
+  linkUpload?: LinkUpload;
   visible?: boolean;
   restoreFocus?: number;
+  restorePosition?: () => void;
   local: LocalResult | null;
+  localWorkspace?: Workspace;
   localRunning: boolean;
+  localProgress?: LocalFolderProgress | null;
   launchBusy?: boolean;
   activity?: {
     workspace: Workspace;
@@ -754,6 +1060,14 @@ export function Analyses({
     }
   };
   const [status, setStatus] = useState("");
+  const filteredJobs = cloud.jobs.filter(
+    (job) =>
+      (job.source?.repo_full_name ?? job.label ?? "")
+        .toLowerCase()
+        .includes(filter.toLowerCase()) &&
+      (!status ||
+        (status === "running" ? !terminal(job) : job.status === status)),
+  );
   const confirm = useConfirm();
   const [reporting, setReporting] = useState(false);
   const views = useRef<Map<string, FindingsView>>(new Map());
@@ -802,6 +1116,14 @@ export function Analyses({
   const localReport = parsedLocal?.runId === localId ? parsedLocal : null;
   const reportInArtifacts =
     !!local?.artifactsAvailable && (local.coverage?.valid ?? 0) > 0;
+  const localSource: FindingSource = localWorkspace
+    ? {
+        kind: "workspace",
+        workspace: localWorkspace,
+        historical: !!local?.historical,
+        runId: local?.runId,
+      }
+    : { kind: "unknown" };
   const loadingHistoryReport =
     !!local?.historical?.reportAvailable &&
     !local.report &&
@@ -821,10 +1143,15 @@ export function Analyses({
     if (
       !(await confirm(
         rerun
-          ? "Relancer cette analyse cloud ?"
-          : "Lancer cette analyse cloud ?",
-        `${repo.full_name} · ${reference}. La plateforme analysera le commit distant et débitera les CTU de ${cloud.org}, selon sa configuration et ses plafonds. Les modifications locales ne seront pas envoyées.`,
-        "Lancer l’analyse",
+          ? msg("Relancer cette analyse cloud ?")
+          : msg("Lancer cette analyse cloud ?"),
+        msg(
+          "{0} · {1}. La plateforme analysera le commit distant et débitera les CTU de {2}, selon sa configuration et ses plafonds. Les modifications locales ne seront pas envoyées.",
+          repo.full_name,
+          reference,
+          cloud.org,
+        ),
+        msg("Lancer l’analyse"),
       ))
     )
       return;
@@ -843,7 +1170,9 @@ export function Analyses({
       const existing = (job as { existing_job?: string }).existing_job;
       if (existing) {
         notify(
-          "Ce commit a déjà été analysé. Voici le résultat ; utilisez « Relancer » pour l’analyser à nouveau.",
+          msg(
+            "Ce commit a déjà été analysé. Voici le résultat ; utilisez « Relancer » pour l’analyser à nouveau.",
+          ),
         );
         select(await desktop.readCloud<Job>("job", cloud.org, existing));
       } else {
@@ -875,20 +1204,27 @@ export function Analyses({
           cache={cache}
           view={viewFor(`${reportScope}/${selected.id}`)}
           restoreFocus={restoreFocus}
-          uploadedSource={uploadedSource}
+          restorePosition={restorePosition}
+          linkUpload={linkUpload}
+          workspaceName={workspaceName}
           cloud={cloud}
           close={() => select(null)}
           notify={notify}
           open={openFinding}
+          preview={previewFinding}
           rerun={prepareRerun}
         />
       ) : (
         <>
           <div className="page-heading">
             <div>
-              <div className="eyebrow">COMPRENDRE & CORRIGER</div>
-              <h1>Analyses</h1>
-              <p>Exécutez les outils CoreTrace et retrouvez leurs résultats.</p>
+              <div className="eyebrow">{msg("COMPRENDRE & CORRIGER")}</div>
+              <h1>{msg("Analyses")}</h1>
+              <p>
+                {msg(
+                  "Exécutez les outils CoreTrace et retrouvez leurs résultats.",
+                )}
+              </p>
             </div>
             <button
               className="primary"
@@ -896,7 +1232,9 @@ export function Analyses({
               onClick={newAnalysis}
             >
               <Play size={16} />
-              {workspaceName ? `Analyser ${workspaceName}` : "Nouvelle analyse"}
+              {workspaceName
+                ? msg("Analyser {0}", workspaceName)
+                : msg("Nouvelle analyse")}
             </button>
           </div>
           {cloud.me && cloud.org && (
@@ -909,12 +1247,12 @@ export function Analyses({
           {activity && (localRunning || activity.error) && (
             <section className="panel">
               <h2>
-                Analyse sur cette machine ·{" "}
-                {activity.path ?? activity.workspace.name}
+                {msg("Analyse sur cette machine ·")}{" "}
+                {displayPath(activity.path ?? activity.workspace.name)}
               </h2>
               {localRunning ? (
                 <>
-                  <p role="status">Analyse en cours…</p>
+                  <p>{describeLocalRun(localProgress)}</p>
                   <button
                     onClick={() =>
                       void desktop
@@ -922,7 +1260,7 @@ export function Analyses({
                         .catch((e) => notify(errorMessage(e)))
                     }
                   >
-                    Arrêter
+                    {msg("Arrêter")}
                   </button>
                 </>
               ) : (
@@ -930,7 +1268,7 @@ export function Analyses({
                   <p className="error" role="alert">
                     {activity.error}
                   </p>
-                  <button onClick={retryLocal}>Réessayer</button>
+                  <button onClick={retryLocal}>{msg("Réessayer")}</button>
                 </>
               )}
             </section>
@@ -942,7 +1280,6 @@ export function Analyses({
                 run={cloudRun}
                 workspace={workspaceId ?? ""}
                 org={cloud.org}
-                typical={typicalSeconds(cloud.jobs)}
                 showStart={false}
                 target={cloudTarget}
                 openResult={openCloudResult}
@@ -951,23 +1288,23 @@ export function Analyses({
             )}
           {cloudStartFailed && cloudRun.phase.phase !== "failed" && (
             <section className="panel">
-              <p role="alert">L’analyse cloud n’a pas démarré.</p>
+              <p role="alert">{msg("L’analyse cloud n’a pas démarré.")}</p>
               <button onClick={retryCloudLocally} disabled={!retryCloudLocally}>
-                Réessayer sur cette machine
+                {msg("Réessayer sur cette machine")}
               </button>
             </section>
           )}
           {(initialRepository || rerun) && (
             <section className="panel">
               <div className="section-heading">
-                <h2>Analyser un dépôt</h2>
+                <h2>{msg("Analyser un dépôt")}</h2>
                 <span className="badge">
-                  {cloud.org || "Connexion requise"}
+                  {cloud.org || msg("Connexion requise")}
                 </span>
               </div>
               <div className="run-form">
                 <label>
-                  Dépôt
+                  {msg("Dépôt")}
                   <select
                     value={repositoryId}
                     disabled={running}
@@ -980,7 +1317,7 @@ export function Analyses({
                       setRequestId(crypto.randomUUID());
                     }}
                   >
-                    <option value="">Sélectionnez un dépôt</option>
+                    <option value="">{msg("Sélectionnez un dépôt")}</option>
                     {/* Every connected repository, not only the enabled ones:
                       hiding the rest looked like they were missing. The
                       platform refuses a disabled one, so it says why here. */}
@@ -991,13 +1328,13 @@ export function Analyses({
                         disabled={!repo.enabled}
                       >
                         {repo.full_name}
-                        {repo.enabled ? "" : " — analyse désactivée"}
+                        {repo.enabled ? "" : msg(" — analyse désactivée")}
                       </option>
                     ))}
                   </select>
                 </label>
                 <label>
-                  Branche, tag ou commit
+                  {msg("Branche, tag ou commit")}
                   <input
                     value={reference}
                     disabled={running}
@@ -1020,7 +1357,7 @@ export function Analyses({
                   ) : (
                     <Play size={15} />
                   )}
-                  {running ? "Envoi…" : "Lancer l’analyse"}
+                  {running ? msg("Envoi…") : msg("Lancer l’analyse")}
                 </button>
               </div>
               <label className="checkbox">
@@ -1033,16 +1370,18 @@ export function Analyses({
                     setRequestId(crypto.randomUUID());
                   }}
                 />
-                Relancer même si ce commit a déjà été analysé
+                {msg("Relancer même si ce commit a déjà été analysé")}
               </label>
               <p className="muted small">
-                Les outils sont définis par la configuration du dépôt sur la
-                plateforme. Chaque exécution peut consommer des CTU.
+                {msg(
+                  "Les outils sont définis par la configuration du dépôt sur la plateforme. Chaque exécution peut consommer des CTU.",
+                )}
               </p>
               {!cloud.repositories.some((r) => r.enabled) && (
                 <p className="notice">
-                  Connectez et activez un dépôt depuis la page Dépôts pour
-                  lancer une analyse cloud.
+                  {msg(
+                    "Connectez et activez un dépôt depuis la page Dépôts pour lancer une analyse cloud.",
+                  )}
                 </p>
               )}
             </section>
@@ -1050,27 +1389,27 @@ export function Analyses({
           {local && (
             <section className="panel">
               <div className="section-heading">
-                <h2>
+                <h2 data-report-title="local" tabIndex={-1}>
                   {local.historical
-                    ? "Analyse locale sélectionnée"
-                    : "Dernière analyse locale"}
+                    ? msg("Analyse locale sélectionnée")
+                    : msg("Dernière analyse locale")}
                 </h2>
                 <span
                   className={`badge ${local.cancelled ? "cancelled" : local.warnings?.length ? "warning" : local.exitCode === 0 ? "clean" : "failed"}`}
                 >
                   {local.cancelled
-                    ? "Annulée"
+                    ? msg("Annulée")
                     : loadingHistoryReport
-                      ? "Chargement de l’aperçu"
+                      ? msg("Chargement de l’aperçu")
                       : !local.report && reportInArtifacts
-                        ? "Rapport dans les fichiers conservés"
+                        ? msg("Rapport dans les fichiers conservés")
                         : localReport?.error || !local.report
-                          ? "Rapport indisponible"
+                          ? msg("Rapport indisponible")
                           : local.warnings?.length
-                            ? "Terminée avec avertissements"
+                            ? msg("Terminée avec avertissements")
                             : local.exitCode === 0
-                              ? "Terminée"
-                              : "Échouée"}
+                              ? msg("Terminée")
+                              : msg("Échouée")}
                 </span>
                 {!local.historical &&
                   (local.warnings?.length || local.exitCode !== 0) &&
@@ -1081,18 +1420,18 @@ export function Analyses({
                     >
                       <Send size={14} />
                       {reportedRuns.has(local.runId)
-                        ? "Rapport envoyé"
-                        : "Envoyer un rapport"}
+                        ? msg("Rapport envoyé")
+                        : msg("Envoyer un rapport")}
                     </button>
                   ) : (
                     <button onClick={login}>
-                      Connectez-vous pour envoyer un rapport
+                      {msg("Connectez-vous pour envoyer un rapport")}
                     </button>
                   ))}
               </div>
               {activity && (
                 <p className="muted">
-                  {activity.path ?? activity.workspace.name}
+                  {displayPath(activity.path ?? activity.workspace.name)}
                 </p>
               )}
               {local.historical && (
@@ -1104,16 +1443,16 @@ export function Analyses({
                   {local.runId}
                   {" · "}
                   {local.historical.reportAvailable
-                    ? "Aperçu conservé."
+                    ? msg("Aperçu conservé.")
                     : reportInArtifacts
-                      ? "Rapport dans les fichiers conservés."
-                      : "Aucun aperçu conservé."}{" "}
-                  La sortie brute n’est pas affichée dans l’historique.
+                      ? msg("Rapport dans les fichiers conservés.")
+                      : msg("Aucun aperçu conservé.")}{" "}
+                  {msg("La sortie brute n’est pas affichée dans l’historique.")}
                 </p>
               )}
               {local.historical?.reportUnavailable && (
                 <p className="notice" role="status">
-                  {retentionReason[local.historical.reportUnavailable]}
+                  {msg(retentionReason[local.historical.reportUnavailable])}
                 </p>
               )}
               {local.artifactsAvailable && (
@@ -1124,22 +1463,31 @@ export function Analyses({
                       .catch((e) => notify(errorMessage(e)))
                   }
                 >
-                  Ouvrir les fichiers conservés
+                  {msg("Ouvrir les fichiers conservés")}
                 </button>
               )}
               {local.coverage && (
                 <p className="muted small">
-                  Fichiers avec rapport valide {local.coverage.valid} · Sans
-                  rapport attendu {local.coverage.absent}
-                  {" · "}Rapports indisponibles {local.coverage.unavailable} ·
-                  Illisibles {local.coverage.unreadable}
+                  {msg("Fichiers avec rapport valide ")}
+                  {local.coverage.valid}
+                  {msg(" · Sans rapport attendu ")}
+                  {local.coverage.absent}
+                  {" · "}
+                  {msg("Rapports indisponibles ")}
+                  {local.coverage.unavailable}
+                  {msg(" · Illisibles ")}
+                  {local.coverage.unreadable}
                 </p>
               )}
               {local.counts && (
                 <p className="muted">
-                  Fichiers découverts {local.counts.discovered} · terminés{" "}
-                  {local.counts.completed} · ignorés {local.counts.skipped} · en
-                  échec {local.counts.failed}
+                  {msg("Fichiers découverts ")}
+                  {local.counts.discovered}
+                  {msg(" · terminés")} {local.counts.completed}
+                  {msg(" · ignorés ")}
+                  {local.counts.skipped}
+                  {msg(" · en échec ")}
+                  {local.counts.failed}
                 </p>
               )}
               {local.warnings?.map((warning) => (
@@ -1152,20 +1500,14 @@ export function Analyses({
                   key={local.runId}
                   view={viewFor(`local/${local.runId}`)}
                   restoreFocus={restoreFocus}
+                  restorePosition={restorePosition}
                   findings={localReport?.findings ?? []}
                   loading={!localReport}
-                  open={(path, line) =>
-                    openFinding(
-                      path,
-                      line,
-                      activity
-                        ? {
-                            kind: "workspace",
-                            workspace: activity.workspace,
-                            historical: !!local.historical,
-                          }
-                        : { kind: "unknown" },
-                    )
+                  open={(path, line) => openFinding(path, line, localSource)}
+                  preview={
+                    previewFinding
+                      ? (path, line) => previewFinding(path, line, localSource)
+                      : undefined
                   }
                 />
               ) : (
@@ -1174,20 +1516,24 @@ export function Analyses({
                     {local.historyReportError ? (
                       local.historyReportError
                     ) : loadingHistoryReport ? (
-                      "Chargement du rapport conservé."
+                      msg("Chargement du rapport conservé.")
                     ) : reportInArtifacts ? (
-                      "L’aperçu n’est pas disponible. Ouvrez les fichiers conservés pour consulter les résultats."
+                      msg(
+                        "L’aperçu n’est pas disponible. Ouvrez les fichiers conservés pour consulter les résultats.",
+                      )
                     ) : local.historical ? (
-                      "Le rapport de cette analyse n’a pas été conservé."
+                      msg("Le rapport de cette analyse n’a pas été conservé.")
                     ) : (
                       <>
-                        ctrace n’a produit aucun rapport
-                        {local.exitCode !== 0 && local.exitCode !== undefined
-                          ? ` (code de sortie ${local.exitCode})`
+                        {msg("ctrace n’a produit aucun rapport")}
+                        {local.exitCode !== 0 && local.exitCode != null
+                          ? msg(" (code de sortie {0})", local.exitCode)
                           : ""}
                         .{" "}
                         {firstProblem(local) ??
-                          "Vérifiez le programme ctrace et la base de compilation dans les paramètres."}
+                          msg(
+                            "Vérifiez le programme ctrace et la base de compilation dans les paramètres.",
+                          )}
                       </>
                     )}
                   </p>
@@ -1200,9 +1546,13 @@ export function Analyses({
               )}
               {!local.historical && (
                 <details open={!!local.warnings?.length}>
-                  <summary>Sortie de ctrace</summary>
+                  <summary>{msg("Sortie de ctrace")}</summary>
                   {!local.stdout && !local.stderr && (
-                    <p>La sortie n’est pas disponible pour cette analyse.</p>
+                    <p>
+                      {msg(
+                        "La sortie n’est pas disponible pour cette analyse.",
+                      )}
+                    </p>
                   )}
                   <pre>
                     {local.stdout}
@@ -1219,7 +1569,7 @@ export function Analyses({
                   onSent={() => {
                     setReporting(false);
                     markReported(local.runId);
-                    notify("Rapport envoyé, merci.");
+                    notify(msg("Rapport envoyé, merci."));
                   }}
                 />
               )}
@@ -1228,93 +1578,87 @@ export function Analyses({
           {localHistory.length > 0 && (
             <>
               <div className="section-heading">
-                <h2>Sur cette machine</h2>
+                <h2>{msg("Sur cette machine")}</h2>
                 <span className="muted small">
-                  {localHistory.length} analyse
-                  {localHistory.length > 1 ? "s" : ""} locale
-                  {localHistory.length > 1 ? "s" : ""}
+                  {localHistory.length > 1
+                    ? msg("{0} analyses locales", localHistory.length)
+                    : msg("{0} analyse locale", localHistory.length)}
                 </span>
               </div>
-              <div className="job-rows">
-                {localHistory.map((run) => (
-                  <button
-                    className="job-row"
-                    key={run.id}
-                    onClick={() => showLocalRun(run)}
-                  >
-                    <div className="job-symbol">
-                      <FileCode2 size={17} />
-                    </div>
-                    <div className="grow">
-                      <strong>{run.label}</strong>
-                      <span className="muted small">
-                        {run.files} fichier{run.files > 1 ? "s" : ""} ·{" "}
-                        {date(new Date(run.startedAt * 1000).toISOString())}
-                      </span>
-                    </div>
-                    <span
-                      className={`badge ${run.cancelled ? "cancelled" : run.warnings.length ? "warning" : run.exitCode === 0 ? "clean" : "failed"}`}
-                    >
-                      {run.cancelled
-                        ? "Annulée"
-                        : run.warnings.length
-                          ? "Avertissements"
-                          : run.exitCode === 0
-                            ? "Terminée"
-                            : "Échouée"}
-                    </span>
-                    <span className="badge">local</span>
-                  </button>
-                ))}
-              </div>
+              <HistoryRows key={workspaceId} rows={localHistory}>
+                {(runs) => (
+                  <div className="job-rows">
+                    {runs.map((run) => (
+                      <button
+                        className="job-row"
+                        key={run.id}
+                        onClick={() => showLocalRun(run)}
+                      >
+                        <div className="job-symbol">
+                          <FileCode2 size={17} />
+                        </div>
+                        <div className="grow">
+                          <strong>{displayPath(run.label)}</strong>
+                          <span className="muted small">
+                            {run.files}
+                            {msg(" fichier")}
+                            {run.files > 1 ? "s" : ""} ·{" "}
+                            {date(new Date(run.startedAt * 1000).toISOString())}
+                          </span>
+                        </div>
+                        <LocalOutcomeBadge run={run} />
+                        <span className="badge">local</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </HistoryRows>
             </>
           )}
           {cloud.me && cloud.org && (
             <>
               <div className="section-heading">
-                <h2>Historique de l’organisation</h2>
+                <h2>{msg("Historique de l’organisation")}</h2>
                 <div className="inline">
                   <input
-                    aria-label="Filtrer par dépôt"
-                    placeholder="Rechercher un dépôt…"
+                    aria-label={msg("Filtrer par dépôt")}
+                    placeholder={msg("Rechercher un dépôt…")}
                     value={filter}
                     onChange={(e) => setFilter(e.target.value)}
                   />
                   <select
-                    aria-label="Filtrer par statut"
+                    aria-label={msg("Filtrer par statut")}
                     value={status}
                     onChange={(e) => setStatus(e.target.value)}
                   >
-                    <option value="">Tous les statuts</option>
-                    <option value="running">En cours</option>
-                    <option value="completed">Terminées</option>
-                    <option value="rejected">Refusées</option>
-                    <option value="cancelled">Annulées</option>
+                    <option value="">{msg("Tous les statuts")}</option>
+                    <option value="running">{msg("En cours")}</option>
+                    <option value="completed">{msg("Terminées")}</option>
+                    <option value="rejected">{msg("Refusées")}</option>
+                    <option value="cancelled">{msg("Annulées")}</option>
                   </select>
                 </div>
               </div>
-              <JobHistory
-                cloud={cloud}
-                jobs={cloud.jobs.filter(
-                  (job) =>
-                    (job.source?.repo_full_name ?? job.label ?? "")
-                      .toLowerCase()
-                      .includes(filter.toLowerCase()) &&
-                    (!status ||
-                      (status === "running"
-                        ? !terminal(job)
-                        : job.status === status)),
+              <HistoryRows
+                key={JSON.stringify([reportScope, filter, status])}
+                rows={filteredJobs}
+              >
+                {(jobs) => (
+                  <JobHistory
+                    cloud={cloud}
+                    jobs={jobs}
+                    select={select}
+                    clearFilter={
+                      filter || status
+                        ? () => {
+                            setFilter("");
+                            setStatus("");
+                          }
+                        : undefined
+                    }
+                  />
                 )}
-                select={select}
-                clearFilter={
-                  filter || status
-                    ? () => {
-                        setFilter("");
-                        setStatus("");
-                      }
-                    : undefined
-                }
-              />
+              </HistoryRows>
             </>
           )}
           {cloud.me && cloud.org && (
@@ -1325,17 +1669,18 @@ export function Analyses({
               }}
             >
               <p className="muted small">
-                La recherche porte sur les 200 analyses les plus récentes.
-                Ouvrez une analyse plus ancienne avec son identifiant.
+                {msg(
+                  "La recherche porte sur les 200 analyses les plus récentes. Ouvrez une analyse plus ancienne avec son identifiant.",
+                )}
               </p>
               <div className="inline">
                 <input
-                  aria-label="Identifiant de l’analyse"
+                  aria-label={msg("Identifiant de l’analyse")}
                   value={jobId}
                   onChange={(e) => setJobId(e.target.value)}
                 />
                 <button disabled={!jobId.trim() || lookingUp} type="submit">
-                  Ouvrir cette analyse
+                  {msg("Ouvrir cette analyse")}
                 </button>
               </div>
               {lookupError && (

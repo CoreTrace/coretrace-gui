@@ -12,7 +12,7 @@ import { ConfirmProvider } from "../components/Dialog";
 import { desktop } from "../bridge";
 import type { CloudModel } from "../useCloud";
 import type { CloudRunModel } from "../useCloudRun";
-import type { LocalResult } from "../types";
+import type { Job, LocalResult, LocalRun } from "../types";
 vi.mock("../bridge", () => ({
   desktop: {
     analyseCloud: vi.fn(),
@@ -61,7 +61,11 @@ const cloud = {
   jobs: [],
   refresh: vi.fn(),
 } as unknown as CloudModel;
-function form(local: LocalResult | null = null, model = cloud) {
+function form(
+  local: LocalResult | null = null,
+  model = cloud,
+  overrides: Partial<React.ComponentProps<typeof Analyses>> = {},
+) {
   const select = vi.fn();
   const notify = vi.fn();
   render(
@@ -85,11 +89,67 @@ function form(local: LocalResult | null = null, model = cloud) {
         reportedRuns={new Set<string>()}
         markReported={vi.fn()}
         login={vi.fn()}
+        {...overrides}
       />
     </ConfirmProvider>,
   );
   return { select, notify };
 }
+it("uses the historical report's workspace while a different workspace is running", async () => {
+  const workspace = { id: "history", name: "history", path: "/work/history" };
+  const previewFinding = vi.fn().mockResolvedValue(null);
+  form(
+    {
+      runId: "past",
+      exitCode: 0,
+      cancelled: false,
+      stdout: "",
+      stderr: "",
+      report: JSON.stringify({
+        findings: [
+          {
+            message: "Finding from history",
+            location: { path: "main.c", line: 5 },
+          },
+        ],
+      }),
+      historical: {
+        id: "past",
+        startedAt: 0,
+        label: workspace.name,
+        files: 1,
+        exitCode: 0,
+        cancelled: false,
+        warnings: [],
+        reportAvailable: true,
+        reported: false,
+      },
+    },
+    cloud,
+    {
+      localWorkspace: workspace,
+      localRunning: true,
+      activity: {
+        workspace: { id: "active", name: "active", path: "/work/active" },
+      },
+      previewFinding,
+    },
+  );
+  expect(
+    screen.getByRole("heading", {
+      name: "Analyse sur cette machine · active",
+    }),
+  ).toBeDefined();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "main.c:5" }),
+  );
+  expect(previewFinding).toHaveBeenCalledWith("main.c", 5, {
+    kind: "workspace",
+    workspace,
+    historical: true,
+    runId: "past",
+  });
+});
 it("shows incomplete execution even when ctrace exits successfully", () => {
   form({
     runId: "run-1",
@@ -321,8 +381,12 @@ it("shows a fast report while a slow one is pending and retries only the failed 
   const slow = new Promise((resolve) => {
     finishSlow = resolve;
   });
+  let finishFast!: (value: { kind: "available"; text: string }) => void;
+  const fast = new Promise((resolve) => {
+    finishFast = resolve;
+  });
   const result = {
-    kind: "available",
+    kind: "available" as const,
     text: JSON.stringify({
       findings: [
         {
@@ -336,7 +400,7 @@ it("shows a fast report while a slow one is pending and retries only the failed 
   };
   const report = vi
     .fn()
-    .mockResolvedValueOnce(result)
+    .mockReturnValueOnce(fast)
     .mockReturnValueOnce(slow)
     .mockResolvedValueOnce({ kind: "available", text: '{"runs":[]}' });
   (desktop as unknown as { report: unknown }).report = report;
@@ -369,8 +433,16 @@ it("shows a fast report while a slow one is pending and retries only the failed 
   await waitFor(() =>
     expect(report).toHaveBeenCalledWith("alpha", "job-1", "run-1"),
   );
+  expect(
+    await screen.findByText(/Chargement des résultats des outils/),
+  ).toBeDefined();
+  expect(document.querySelectorAll(".finding.placeholder")).toHaveLength(3);
+  finishFast(result);
   await screen.findByText("Uninitialized variable: name");
-  expect(screen.getByText("1 / 2 rapports d’outils valides")).toBeDefined();
+  expect(
+    screen.getByText(/1 \/ 2 rapports d’outils valides .*En attente/),
+  ).toBeDefined();
+  expect(document.querySelectorAll(".finding.placeholder")).toHaveLength(0);
   finishSlow({ kind: "unavailable", reason: "Rapport introuvable" });
   await userEvent.click(
     await screen.findByRole("button", { name: "Réessayer cppcheck" }),
@@ -562,6 +634,83 @@ it("distinguishes an omitted preview from missing raw analysis coverage", async 
   expect(screen.queryByText(/ctrace n’a produit aucun rapport/)).toBeNull();
 });
 
+it("reveals local and organization history in independent batches of ten", async () => {
+  const jobs = Array.from(
+    { length: 23 },
+    (_, index) =>
+      ({
+        id: `job-${index + 1}`,
+        label: `Cloud entry ${index + 1}`,
+        status: "completed",
+        conclusion: "findings",
+        created_at: new Date((100 - index) * 1000).toISOString(),
+        runs: [],
+      }) as Job,
+  );
+  const localHistory: LocalRun[] = Array.from({ length: 12 }, (_, index) => ({
+    id: `local-${index + 1}`,
+    label: `Local entry ${index + 1}`,
+    startedAt: 100 - index,
+    files: 1,
+    exitCode: 0,
+    cancelled: false,
+    warnings: [],
+    reportAvailable: true,
+    reported: false,
+  }));
+  const showLocalRun = vi.fn();
+  const user = userEvent.setup();
+  const { select } = form(
+    null,
+    { ...cloud, jobs },
+    {
+      localHistory,
+      showLocalRun,
+    },
+  );
+  const local = () => screen.getAllByRole("button", { name: /Local entry/ });
+  const organization = () =>
+    screen.getAllByRole("button", { name: /Cloud entry/ });
+  const more = () => screen.queryAllByRole("button", { name: "Afficher plus" });
+
+  expect(local()).toHaveLength(10);
+  expect(organization()).toHaveLength(10);
+  expect(local()[0].textContent).toContain("Local entry 1");
+  expect(organization()[0].textContent).toContain("Cloud entry 1");
+  expect(local()[0].querySelector(".outcome-badge.success")?.textContent).toBe(
+    "Terminée",
+  );
+  expect(
+    organization()[0].querySelector(".outcome-badge.findings")?.textContent,
+  ).toBe("Problèmes détectés");
+
+  more()[0].focus();
+  await user.keyboard("{Enter}");
+  expect(local()).toHaveLength(12);
+  expect(organization()).toHaveLength(10);
+  expect(document.activeElement).toBe(local()[10]);
+  await user.keyboard("{Enter}");
+  expect(showLocalRun).toHaveBeenCalledWith(localHistory[10]);
+
+  await user.click(more()[0]);
+  expect(organization()).toHaveLength(20);
+  expect(document.activeElement).toBe(organization()[10]);
+  await user.click(more()[0]);
+  expect(organization()).toHaveLength(23);
+  expect(more()).toHaveLength(0);
+  expect(document.activeElement).toBe(organization()[20]);
+  await user.keyboard("{Enter}");
+  expect(select).toHaveBeenCalledWith(jobs[20]);
+
+  const filter = screen.getByRole("textbox", { name: "Filtrer par dépôt" });
+  await user.type(filter, "Cloud entry 23");
+  expect(organization()).toHaveLength(1);
+  expect(organization()[0].textContent).toContain("Cloud entry 23");
+  await user.clear(filter);
+  expect(organization()).toHaveLength(10);
+  expect(local()).toHaveLength(12);
+});
+
 it("distinguishes filtered-empty cloud history and recovers when clearing filters", async () => {
   form(null, {
     ...cloud,
@@ -583,4 +732,77 @@ it("distinguishes filtered-empty cloud history and recovers when clearing filter
   ).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Effacer les filtres" }));
   expect(screen.getByRole("button", { name: /library/ })).toBeDefined();
+});
+
+it("shows and centers the requested excerpt while preserving filters and offering the editor", async () => {
+  const findings = [1, 2].map((line) => ({
+    id: String(line),
+    rule: "r",
+    path: "src.c",
+    line,
+    level: "warning",
+    message: "interesting finding",
+  }));
+  const preview = vi.fn(async (_path: string, line: number) => ({
+    project: "project",
+    path: "src.c",
+    line,
+    firstLine: 1,
+    lines: ["first", "second"],
+  }));
+  const open = vi.fn();
+  const user = userEvent.setup();
+  render(<Findings findings={findings} open={open} preview={preview} />);
+  await user.type(
+    screen.getByRole("textbox", { name: "Filtrer les résultats" }),
+    "interesting",
+  );
+  const second = screen.getByRole("button", { name: "src.c:2" });
+  second.focus();
+  await user.keyboard("{Enter}");
+  const source = await screen.findByRole("region", { name: "Source de src.c" });
+  expect(
+    within(source).getByLabelText("Ligne 2 signalée").parentElement
+      ?.textContent,
+  ).toBe("2second");
+  expect(document.activeElement).toBe(second);
+  expect(open).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "src.c:1" }));
+  expect(screen.queryByLabelText("Ligne 2 signalée")).toBeNull();
+  expect(await screen.findByLabelText("Ligne 1 signalée")).toBeDefined();
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: "Filtrer les résultats",
+      }) as HTMLInputElement
+    ).value,
+  ).toBe("interesting");
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir dans l’éditeur" }),
+  );
+  expect(open).toHaveBeenCalledWith("src.c", 1);
+});
+
+it("explains an unavailable excerpt without leaking another finding's source", async () => {
+  const preview = vi.fn().mockRejectedValue(new Error("Le commit diffère."));
+  render(
+    <Findings
+      findings={[
+        {
+          rule: "r",
+          message: "message",
+          path: "src.c",
+          line: 2,
+          level: "warning",
+        },
+      ]}
+      open={vi.fn()}
+      preview={preview}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "src.c:2" }));
+  expect(
+    await screen.findByText(/Extrait indisponible.*Le commit/),
+  ).toBeDefined();
+  expect(document.querySelector("pre")).toBeNull();
 });

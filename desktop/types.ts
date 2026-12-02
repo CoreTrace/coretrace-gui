@@ -3,7 +3,11 @@ import type { components } from "./platform-schema";
 export type Me = components["schemas"]["Me"];
 export type Limits = components["schemas"]["Limits"];
 export type Job = components["schemas"]["Job"];
-export type Tool = components["schemas"]["Tool"];
+export type Tool = components["schemas"]["Tool"] & {
+  config_schema?: Record<string, unknown>;
+  config_ui?: Record<string, unknown>;
+};
+export type Plan = components["schemas"]["Plan"];
 export type Installation = components["schemas"]["ScmInstallation"];
 export type Repository = components["schemas"]["ScmRepo"] & {
   installation: string;
@@ -19,6 +23,16 @@ export interface FileEntry {
   path: string;
   directory: boolean;
 }
+export interface SourceExcerpt {
+  project: string;
+  path: string;
+  line: number;
+  firstLine: number;
+  lines: string[];
+  revision?: string;
+  matchesAnalysis?: boolean;
+}
+
 export interface Document {
   content: string;
   revision: string;
@@ -76,6 +90,26 @@ export interface LocalResult {
 export interface ToolStatus {
   name: string;
   found: boolean;
+  version?: string | null;
+  origin?: "ctrace" | "distribution" | "configured" | null;
+  action?: string | null;
+  setupIssue?: ToolIssue | null;
+}
+export interface ToolIssue {
+  kind:
+    | "configuration"
+    | "configurationSize"
+    | "lookup"
+    | "metadata"
+    | "unsupported"
+    | "download"
+    | "integrity"
+    | "pythonMissing"
+    | "environment"
+    | "launch"
+    | "version"
+    | "storage";
+  detail?: string | null;
 }
 /** What the desktop sends when a tool failed. */
 export interface ReportBody {
@@ -100,7 +134,13 @@ export type CloudReport =
   | { kind: "unreadable"; reason: string };
 
 export type FindingSource =
-  | { kind: "workspace"; workspace: Workspace; historical?: boolean }
+  | { kind: "upload"; orgId: string; jobId: string }
+  | {
+      kind: "workspace";
+      workspace: Workspace;
+      historical?: boolean;
+      runId?: string;
+    }
   | { kind: "revision"; repository: string; host: string; commit: string }
   | { kind: "unknown" };
 
@@ -109,16 +149,36 @@ export interface Finding {
   rule: string;
   level: string;
   path: string;
-  line: number;
+  line?: number;
+  startColumn?: number;
+  endLine?: number;
+  endColumn?: number;
   message: string;
   tool?: string;
   /** Which machine ran the tool. Otherwise the two are indistinguishable. */
   origin?: "local" | "cloud";
 }
+export interface WorkspaceDiagnostics {
+  runId: string;
+  findings: Finding[];
+  scm?: { repository: string; host: string; commit: string };
+}
+
 export type Page =
   "home" | "analyses" | "repositories" | "workspace" | "settings";
 
 /** Where a cloud run has got to, as the Rust side reports it. */
+export interface QuotedTool {
+  id: string;
+  version: string;
+  config?: Record<string, unknown>;
+  options?: {
+    name: string;
+    value?: unknown;
+    source: "request" | "default" | "tool_default";
+  }[];
+}
+
 export type CloudPhase =
   | { phase: "idle" }
   | { phase: "packing"; files: number; bytes: number }
@@ -131,6 +191,7 @@ export type CloudPhase =
       ctu: number;
       org: string;
       deadline: string | null;
+      tools?: QuotedTool[];
     }
   | { phase: "expired"; job: string; org: string }
   | { phase: "running"; job: string }

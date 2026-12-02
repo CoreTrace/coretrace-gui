@@ -49,6 +49,10 @@ pub fn validate_base(value: &str) -> Result<String, String> {
     })
 }
 impl Cloud {
+    pub(crate) async fn base_url(&self) -> String {
+        self.0.lock().await.base.clone()
+    }
+
     pub(crate) async fn request(
         &self,
         method: Method,
@@ -259,7 +263,15 @@ fn success((status, value): (u16, Value)) -> Result<Value, String> {
             .unwrap_or_default()
     ))
 }
-fn segment(value: &str) -> Result<&str, String> {
+pub(crate) fn matches_upload_api(base: &str, recorded: Option<&str>) -> bool {
+    match recorded {
+        Some(recorded) => recorded == base,
+        // Preview manifests predate API scoping. Recover them only on the default API.
+        None => base.strip_suffix("/v1") == Some(DEFAULT_API_URL),
+    }
+}
+
+pub(crate) fn segment(value: &str) -> Result<&str, String> {
     if value.is_empty()
         || value == "."
         || value == ".."
@@ -389,6 +401,7 @@ pub async fn cloud_read(
     let path = match resource.as_str() {
         "me" => "/me".into(),
         "tools" => "/tools".into(),
+        "plans" => "/plans".into(),
         "jobs" => "/jobs?limit=200".into(),
         "limits" => format!("{}/limits", org_path()?),
         "organisation" => org_path()?,

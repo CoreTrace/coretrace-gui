@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   billed,
-  typicalSeconds,
   duration,
   outcome,
   parseFindings,
@@ -285,21 +284,65 @@ it("names every status and conclusion the platform sends, in French", () => {
   }
 });
 
-describe("typicalSeconds", () => {
-  const job = (ms?: number) =>
-    ({ execution_ms: ms, runs: [] }) as unknown as Job;
+it("keeps a file-only finding separate from a reported line one", () => {
+  const rows = parseFindings(
+    JSON.stringify({
+      findings: [
+        { message: "file issue", location: { path: "a.c" } },
+        { message: "first line", location: { path: "a.c", line: 1 } },
+      ],
+    }),
+  );
+  expect(rows.map((row) => row.line)).toEqual([undefined, 1]);
+  const sarif = {
+    runs: [
+      {
+        results: [
+          {
+            message: { text: "file issue" },
+            locations: [
+              { physicalLocation: { artifactLocation: { uri: "a.c" } } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  expect(parseFindings(JSON.stringify(sarif))[0].line).toBeUndefined();
+});
 
-  it("says nothing when too few analyses have been measured", () => {
-    // An estimate from one or two runs is a guess wearing a measurement's
-    // clothes; showing no figure is the honest answer.
-    expect(typicalSeconds([])).toBeUndefined();
-    expect(typicalSeconds([job(1000), job(2000)])).toBeUndefined();
-    expect(typicalSeconds([job(1000), job(undefined), job(0)])).toBeUndefined();
+it("preserves valid SARIF ranges and drops malformed columns", () => {
+  const result = (region: object) => ({
+    message: { text: "finding" },
+    locations: [
+      { physicalLocation: { artifactLocation: { uri: "a.c" }, region } },
+    ],
   });
-
-  it("takes the median of what actually ran", () => {
-    expect(
-      typicalSeconds([job(10_000), job(20_000), job(120_000), job(undefined)]),
-    ).toBe(20);
+  const findings = parseFindings(
+    JSON.stringify({
+      runs: [
+        {
+          results: [
+            result({ startLine: 1, startColumn: 2, endLine: 3, endColumn: 4 }),
+            result({
+              startLine: 1,
+              startColumn: 0,
+              endLine: -1,
+              endColumn: 2.5,
+            }),
+          ],
+        },
+      ],
+    }),
+  );
+  expect(findings[0]).toMatchObject({
+    line: 1,
+    startColumn: 2,
+    endLine: 3,
+    endColumn: 4,
   });
+  expect(findings[1]).toMatchObject({ line: 1 });
+  expect(findings[1]).not.toHaveProperty("startColumn");
+  expect(findings[1]).not.toHaveProperty("endLine");
+  expect(findings[1]).not.toHaveProperty("endColumn");
 });

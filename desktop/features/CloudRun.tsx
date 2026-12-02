@@ -1,9 +1,10 @@
-import { Cloud, CloudUpload, Loader2, XCircle } from "lucide-react";
+import { errorMessage } from "../bridge";
+import { msg } from "../i18n";
+import { QuoteDecision } from "../components/QuoteDecision";
+import { CircleCheck, CloudUpload, Loader2, XCircle } from "lucide-react";
 import {
   type CloudRunModel,
   describe,
-  elapsed,
-  quoteDetails,
   quoteExpiredMessage,
   running as active,
 } from "../useCloudRun";
@@ -25,7 +26,7 @@ export function CloudRun({
   run,
   workspace,
   org,
-  typical,
+  tools,
   showStart = true,
   target,
   openResult,
@@ -34,9 +35,8 @@ export function CloudRun({
   run: CloudRunModel;
   workspace: string;
   org: string;
-  /** Seconds a cloud analysis usually takes here, measured from finished jobs.
-      Undefined when too few have run to say anything. */
-  typical?: number;
+  /** The tools to run; absent or empty lets the platform choose them. */
+  tools?: string[];
   /** Whether this panel offers its own way to start a run. When the page has
       one button for every kind of analysis, this panel only reports progress
       and stays out of sight until there is some. */
@@ -45,8 +45,8 @@ export function CloudRun({
   openResult?: (job: string) => void;
   retryLocally?: () => void;
 }) {
-  const { phase, seconds, busy } = run;
-  const startRun = () => void run.start(workspace, org);
+  const { phase, busy } = run;
+  const startRun = () => void run.start(workspace, org, tools);
   const stop = () =>
     void run.cancel(phase.phase === "quoted" ? phase.job : undefined);
 
@@ -57,11 +57,15 @@ export function CloudRun({
 
   return (
     <section className="panel">
-      <h2>Analyse dans le cloud{target ? ` · ${target}` : ""}</h2>
+      <h2>
+        {msg("Analyse dans le cloud")}
+        {target ? ` · ${target}` : ""}
+      </h2>
       {showStart && (
         <p className="muted">
-          Le dossier ouvert est envoyé à la plateforme et analysé avec vos CTU.
-          Rien n’est débité tant que vous n’avez pas accepté le devis.
+          {msg(
+            "Le dossier ouvert est envoyé à la plateforme et analysé avec vos CTU. Rien n’est débité tant que vous n’avez pas accepté le devis.",
+          )}
         </p>
       )}
 
@@ -72,84 +76,65 @@ export function CloudRun({
           onClick={() => void startRun()}
         >
           <CloudUpload size={15} />
-          {busy ? "Préparation…" : "Analyser dans le cloud"}
+          {busy ? msg("Préparation…") : msg("Analyser dans le cloud")}
         </button>
       )}
 
-      {active(phase) && phase.phase !== "running" && (
+      {active(phase) && (
         <p>
-          <Loader2 size={14} className="spin" /> {describe(phase, seconds)}
+          <Loader2 size={14} className="spin" /> {describe(phase)}
         </p>
       )}
 
-      {phase.phase === "quoted" && (
-        <p role="status">
-          <Cloud size={14} /> {phase.ctu.toLocaleString("fr-FR")} CTU pour cette
-          analyse. Rien n’a encore été débité.{" "}
-          <span>{quoteDetails(phase)}</span>
-          <button
-            className="primary"
-            disabled={busy}
-            onClick={() => void run.approve(phase.job)}
-          >
-            Confirmer le devis
-          </button>
-        </p>
-      )}
+      {phase.phase === "quoted" && <QuoteDecision quote={phase} run={run} />}
 
       {phase.phase === "expired" && (
         <p role="status">{quoteExpiredMessage(phase.org)}</p>
       )}
 
-      {phase.phase === "running" && (
-        <p>
-          <Loader2 size={14} className="spin" />{" "}
-          {describe(phase, seconds, typical)}
-          {typical !== undefined && (
-            <span className="muted">
-              {" "}
-              (d’après vos analyses précédentes, ~{elapsed(typical)})
-            </span>
-          )}
-        </p>
-      )}
       {phase.phase === "done" && (
-        <p role="status">
-          Analyse terminée.
+        <div className="run-outcome">
+          <span role="status">
+            <CircleCheck size={18} aria-hidden="true" />
+            {msg("Analyse terminée.")}
+          </span>
           {openResult && (
             <button onClick={() => openResult(phase.job)}>
-              Voir le rapport
+              {msg("Voir le rapport")}
             </button>
           )}
-        </p>
+        </div>
       )}
       {(phase.phase === "failed" || phase.phase === "rejected") && (
         <p role="alert" className="error">
-          {phase.phase === "failed" ? phase.reason : describe(phase, 0)}
+          {phase.phase === "failed"
+            ? errorMessage(phase.reason)
+            : describe(phase)}
           {retryLocally && (
-            <button onClick={retryLocally}>Réessayer sur cette machine</button>
+            <button onClick={retryLocally}>
+              {msg("Réessayer sur cette machine")}
+            </button>
           )}
         </p>
       )}
       {phase.phase === "detached" && (
         <p role="status">
-          {describe(phase, 0)}
+          {describe(phase)}
           {openResult && (
             <button onClick={() => openResult(phase.job)}>
-              Voir le statut
+              {msg("Voir le statut")}
             </button>
           )}
         </p>
       )}
-      {phase.phase === "cancelled" && <p role="status">{describe(phase, 0)}</p>}
+      {phase.phase === "cancelled" && <p role="status">{describe(phase)}</p>}
 
-      {(active(phase) || phase.phase === "quoted") &&
-        phase.phase !== "stop_requested" && (
-          <button disabled={phase.phase === "quoted" && busy} onClick={stop}>
-            <XCircle size={15} />
-            {phase.phase === "quoted" ? "Refuser" : "Annuler"}
-          </button>
-        )}
+      {active(phase) && phase.phase !== "stop_requested" && (
+        <button onClick={stop}>
+          <XCircle size={15} />
+          {msg("Annuler")}
+        </button>
+      )}
     </section>
   );
 }

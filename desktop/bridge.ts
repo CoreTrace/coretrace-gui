@@ -1,3 +1,5 @@
+import { msg } from "./i18n";
+import type { ConfigPayload } from "./toolOptions";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { translateError } from "./errors";
 import type {
@@ -26,12 +28,22 @@ export interface AnalyserStatus {
   path: string | null;
   received: number | null;
   prerequisite?: string | null;
+  managedError?: string | null;
+}
+export interface LocalToolCapabilities {
+  version: string | null;
+  stackLimit: boolean;
+  smtTimeoutMs: boolean;
+}
+export interface LocalToolOverrides {
+  stackLimit?: number;
+  smtTimeoutMs?: number;
 }
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!native)
     return Promise.reject(
       new Error(
-        "Cette action nécessite l’application desktop. Lancez npm start.",
+        msg("Cette action nécessite l’application desktop. Lancez npm start."),
       ),
     );
   return invoke<T>(command, args);
@@ -50,8 +62,18 @@ export const desktop = {
     call<void>("install_desktop_update", { version }),
   chooseWorkspace: () => call<Workspace | null>("choose_workspace"),
   /** Starts a cloud run on the open folder; it stops at the quote. */
-  startCloudRun: (workspaceId: string, org: string, tools: string[] = []) =>
-    call<void>("cloud_run_start", { workspaceId, org, tools }),
+  startCloudRun: (
+    workspaceId: string,
+    org: string,
+    tools: string[] = [],
+    config?: ConfigPayload,
+  ) =>
+    call<void>("cloud_run_start", {
+      workspaceId,
+      org,
+      tools,
+      ...(config ? { config } : {}),
+    }),
   cloudRunStatus: () => call<CloudPhase>("cloud_run_status"),
   /** Approves the quote. This is the call that spends CTU. */
   confirmCloudRun: (job: string) => call<void>("cloud_run_confirm", { job }),
@@ -88,6 +110,7 @@ export const desktop = {
   saveCopy: (workspaceId: string, path: string, content: string) =>
     call<Document>("save_file_copy", { workspaceId, path, content }),
   analyserStatus: () => call<AnalyserStatus>("analyser_status"),
+  prepareAnalyser: () => call<string | null>("prepare_analyser"),
   installAnalyser: (version: string) =>
     call<string>("install_analyser", { version }),
   cancelAnalyserInstall: () => call<void>("cancel_analyser_install"),
@@ -95,13 +118,17 @@ export const desktop = {
   analysisOptions: () => call<AnalysisOptions>("analysis_options"),
   chooseAnalysisFile: (kind: keyof AnalysisOptions, clear = false) =>
     call<AnalysisOptions>("choose_analysis_file", { kind, clear }),
-  /** Recent local runs of the open folder, newest first. */
+  workspaceRepositoryOrigin: (workspaceId: string) =>
+    call<[string, string] | null>("workspace_repository_origin", {
+      workspaceId,
+    }),
   verifyFindingSource: (
     workspaceId: string,
     path: string,
     repository: string,
     host: string,
     commit: string,
+    allowOtherHead?: boolean,
   ) =>
     call<Document>("verify_finding_source", {
       workspaceId,
@@ -109,6 +136,33 @@ export const desktop = {
       repository,
       host,
       commit,
+      ...(allowOtherHead ? { allowOtherHead } : {}),
+    }),
+  openReportWorkspace: (orgId: string, jobId: string) =>
+    call<Workspace | null>("open_report_workspace", { orgId, jobId }),
+  rememberReportWorkspace: (
+    orgId: string,
+    jobId: string,
+    workspaceId: string,
+  ) => call<void>("remember_report_workspace", { orgId, jobId, workspaceId }),
+  workspaceDiagnosticUploads: (workspaceId: string) =>
+    call<{ id: string; org: string; startedAt: number }[]>(
+      "workspace_diagnostic_uploads",
+      { workspaceId },
+    ),
+  verifyDiagnosticFile: (
+    workspaceId: string,
+    runId: string,
+    path: string,
+    revision: string,
+    orgId?: string,
+  ) =>
+    call<boolean>("verify_diagnostic_file", {
+      workspaceId,
+      runId,
+      path,
+      revision,
+      ...(orgId ? { orgId } : {}),
     }),
   localHistory: (workspaceId: string) =>
     call<LocalRun[]>("local_history", { workspaceId }),
@@ -117,12 +171,25 @@ export const desktop = {
   localHistoryReport: (workspaceId: string, runId: string) =>
     call<string | null>("local_history_report", { workspaceId, runId }),
   /** Analyses every source file in the open folder, one after another. */
-  analyseLocalFolder: (workspaceId: string) =>
-    call<LocalResult>("analyse_local_folder", { workspaceId }),
+  analyseLocalFolder: (workspaceId: string, overrides?: LocalToolOverrides) =>
+    call<LocalResult>("analyse_local_folder", {
+      workspaceId,
+      ...(overrides ? { overrides } : {}),
+    }),
   localAnalysisProgress: () =>
     call<LocalFolderProgress | null>("local_analysis_progress"),
-  analyseLocal: (workspaceId: string, path: string) =>
-    call<LocalResult>("analyse_local", { workspaceId, path }),
+  analyseLocal: (
+    workspaceId: string,
+    path: string,
+    overrides?: LocalToolOverrides,
+  ) =>
+    call<LocalResult>("analyse_local", {
+      workspaceId,
+      path,
+      ...(overrides ? { overrides } : {}),
+    }),
+  localToolCapabilities: () =>
+    call<LocalToolCapabilities>("local_tool_capabilities"),
   /** Every file of the folder, relative, for finding one by name. */
   allFiles: (workspaceId: string) =>
     call<{ paths: string[]; partial: boolean }>("list_all_files", {
@@ -187,6 +254,9 @@ export const desktop = {
     call<void>("open_account", { page }),
   /** Opens the bundled third-party licence texts in the system viewer. */
   openNotices: () => call<void>("open_notices"),
+  cloudUploadIgnoreRules: () => call<string>("cloud_upload_ignore_rules"),
+  saveCloudUploadIgnoreRules: (rules: string) =>
+    call<void>("save_cloud_upload_ignore_rules", { rules }),
 };
 export function errorMessage(error: unknown): string {
   return translateError(error instanceof Error ? error.message : String(error));

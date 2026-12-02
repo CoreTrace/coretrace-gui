@@ -1,3 +1,5 @@
+import { displayPath } from "../pathLabels";
+import { language, msg } from "../i18n";
 import {
   ArrowRight,
   Building2,
@@ -9,15 +11,8 @@ import {
 } from "lucide-react";
 import type { CloudModel, ResourceState } from "../useCloud";
 import type { Job, LocalRun, Page, Workspace } from "../types";
-import {
-  accessLabel,
-  billed,
-  date,
-  number,
-  outcome,
-  roleLabel,
-  usage,
-} from "../model";
+import { JobOutcomeBadge, LocalOutcomeBadge } from "./RunOutcome";
+import { accessLabel, billed, date, number, roleLabel, usage } from "../model";
 
 export function CloudResourceNotice({
   state,
@@ -32,18 +27,19 @@ export function CloudResourceNotice({
     return (
       <div className="notice inline">
         <span role="alert">
-          {label} indisponible.{" "}
-          {state.ready && "Les données précédentes restent affichées. "}
+          {label}
+          {msg(" indisponible.")}{" "}
+          {state.ready && msg("Les données précédentes restent affichées. ")}
           {state.error}
         </span>
-        <button onClick={retry}>Réessayer</button>
+        <button onClick={retry}>{msg("Réessayer")}</button>
       </div>
     );
   }
   if (!state || state.loading) {
     return (
       <p role="status" className="muted small">
-        {state?.ready ? "Actualisation" : "Chargement"} · {label}
+        {state?.ready ? msg("Actualisation") : msg("Chargement")} · {label}
       </p>
     );
   }
@@ -77,8 +73,8 @@ export function JobHistory({
         !state.error &&
         (clearFilter && cloud.jobs.length > 0 ? (
           <div className="empty">
-            <p>Aucune analyse ne correspond aux filtres.</p>
-            <button onClick={clearFilter}>Effacer les filtres</button>
+            <p>{msg("Aucune analyse ne correspond aux filtres.")}</p>
+            <button onClick={clearFilter}>{msg("Effacer les filtres")}</button>
           </div>
         ) : (
           <JobRows jobs={jobs} select={select} />
@@ -98,9 +94,9 @@ export function JobRows({
     return (
       <div className="empty">
         <ShieldCheck size={26} />
-        <p>Aucune analyse à afficher.</p>
+        <p>{msg("Aucune analyse à afficher.")}</p>
         <span className="muted small">
-          Vos prochains résultats apparaîtront ici.
+          {msg("Vos prochains résultats apparaîtront ici.")}
         </span>
       </div>
     );
@@ -113,18 +109,18 @@ export function JobRows({
           </div>
           <div className="grow">
             <strong>
-              {job.source?.repo_full_name ?? job.label ?? "Sources importées"}
+              {job.source?.repo_full_name ??
+                job.label ??
+                msg("Sources importées")}
             </strong>
             <span className="muted small">
               {job.source?.ref ??
                 job.source?.commit_sha?.slice(0, 8) ??
-                "Analyse cloud"}{" "}
+                msg("Analyse cloud")}{" "}
               · {date(job.created_at)}
             </span>
           </div>
-          <span className={`badge ${job.conclusion ?? job.status}`}>
-            {outcome(job)}
-          </span>
+          <JobOutcomeBadge job={job} />
           <span className="cost">{number(billed(job))} CTU</span>
           <ArrowRight size={15} />
         </button>
@@ -167,35 +163,42 @@ export function Dashboard({
     <div className="page dashboard">
       <div className="eyebrow">
         <span className="status-dot" />
-        VOTRE ESPACE DE TRAVAIL
+        {msg("VOTRE ESPACE DE TRAVAIL")}
       </div>
       <div className="hero">
         <div>
           <h1>
-            {`Bonjour${cloud.me?.principal.name ? `, ${cloud.me.principal.name}` : ""}.`}
+            {msg(
+              "Bonjour{0}.",
+              cloud.me?.principal.name ? `, ${cloud.me.principal.name}` : "",
+            )}
             <br />
-            <span>Que souhaitez-vous analyser ?</span>
+            <span>{msg("Que souhaitez-vous analyser ?")}</span>
           </h1>
           <p>
-            Ouvrez votre code. Lancez une analyse. Comprenez chaque résultat.
+            {msg(
+              "Ouvrez votre code. Lancez une analyse. Comprenez chaque résultat.",
+            )}
           </p>
         </div>
         {workspace && (
           <button className="primary" onClick={analyse}>
             <Play size={16} />
-            Analyser {workspace.name}
+            {msg("Analyser ")}
+            {workspace.name}
           </button>
         )}
       </div>
       {cloud.me && cloud.org && (
         <>
           <div className="section-heading">
-            <h2>Votre organisation</h2>
+            <h2>{msg("Votre organisation")}</h2>
             <button
               className="text-button"
               onClick={() => navigate("settings")}
             >
-              {cloud.org || "Choisir une organisation"} <ArrowRight size={14} />
+              {cloud.org || msg("Choisir une organisation")}{" "}
+              <ArrowRight size={14} />
             </button>
           </div>
           <CloudResourceNotice
@@ -205,37 +208,42 @@ export function Dashboard({
           />
           <div className="metrics">
             <article>
-              <span className="muted">CTU disponibles</span>
+              <span className="muted">{msg("CTU disponibles")}</span>
               <strong>{summary ? number(summary.remaining) : "—"}</strong>
-              <div className="meter" aria-label="Quota restant">
+              <div className="meter" aria-label={msg("Quota restant")}>
                 <span style={{ width: `${fraction}%` }} />
               </div>
               <span className="small muted">
                 {allowance != null
-                  ? `sur ${number(allowance)} CTU pour cette période`
-                  : "Allocation de période non communiquée"}
+                  ? msg("sur {0} CTU pour cette période", number(allowance))
+                  : msg("Allocation de période non communiquée")}
               </span>
             </article>
             <article>
-              <span className="muted">Consommation de la période</span>
+              <span className="muted">{msg("Consommation de la période")}</span>
               <strong>
                 {summary?.used != null ? number(summary.used) : "—"}{" "}
                 <small>CTU</small>
               </strong>
               <span className="small muted">
                 {cloud.limits
-                  ? `Renouvellement le ${new Date(cloud.limits.period_ends_at).toLocaleDateString("fr-FR")}`
-                  : "Connexion à la plateforme nécessaire"}
+                  ? msg(
+                      "Renouvellement le {0}",
+                      new Date(cloud.limits.period_ends_at).toLocaleDateString(
+                        language(),
+                      ),
+                    )
+                  : msg("Connexion à la plateforme nécessaire")}
               </span>
             </article>
             <article>
-              <span className="muted">Plan actuel</span>
+              <span className="muted">{msg("Plan actuel")}</span>
               <strong className="plan-name">{cloud.limits?.plan ?? "—"}</strong>
               <span className="small muted">
                 <Building2 size={13} />{" "}
                 {member
                   ? `${roleLabel(member.role)} · ${accessLabel(member.access_state)}`
-                  : "Aucune organisation sélectionnée"}
+                  : msg("Aucune organisation sélectionnée")}
               </span>
             </article>
           </div>
@@ -243,8 +251,9 @@ export function Dashboard({
             allowance != null &&
             summary.remaining < allowance / 10 && (
               <div className="notice">
-                Votre quota est presque épuisé. Consultez les limites de votre
-                organisation avant de relancer une analyse.
+                {msg(
+                  "Votre quota est presque épuisé. Consultez les limites de votre organisation avant de relancer une analyse.",
+                )}
               </div>
             )}
         </>
@@ -256,17 +265,21 @@ export function Dashboard({
               <span className="action-icon brand-accent">
                 <FolderOpen size={23} />
               </span>
-              <strong>Ouvrir un dossier</strong>
-              <span>Travaillez sur votre code local dans l’IDE intégré.</span>
+              <strong>{msg("Ouvrir un dossier")}</strong>
+              <span>
+                {msg("Travaillez sur votre code local dans l’IDE intégré.")}
+              </span>
               <ArrowRight size={18} />
             </button>
             <button className="action-card" onClick={clone}>
               <span className="action-icon brand-accent">
                 <GitBranch size={23} />
               </span>
-              <strong>Cloner un dépôt GitHub</strong>
+              <strong>{msg("Cloner un dépôt GitHub")}</strong>
               <span>
-                Copiez un dépôt sur cette machine pour l’ouvrir et l’analyser.
+                {msg(
+                  "Copiez un dépôt sur cette machine pour l’ouvrir et l’analyser.",
+                )}
               </span>
               <ArrowRight size={18} />
             </button>
@@ -274,9 +287,11 @@ export function Dashboard({
               <span className="action-icon brand-accent">
                 <Sparkles size={23} />
               </span>
-              <strong>Lancer une analyse</strong>
+              <strong>{msg("Lancer une analyse")}</strong>
               <span>
-                Analysez un dossier sur cette machine, sans compte CoreTrace.
+                {msg(
+                  "Analysez un dossier sur cette machine, sans compte CoreTrace.",
+                )}
               </span>
               <ArrowRight size={18} />
             </button>
@@ -287,8 +302,11 @@ export function Dashboard({
         <button className="resume-card" onClick={() => navigate("workspace")}>
           <FolderOpen size={20} />
           <div className="grow">
-            <strong>Reprendre {workspace.name}</strong>
-            <span className="muted small">{workspace.path}</span>
+            <strong>
+              {msg("Reprendre ")}
+              {workspace.name}
+            </strong>
+            <span className="muted small">{displayPath(workspace.path)}</span>
           </div>
           <ArrowRight size={18} />
         </button>
@@ -296,20 +314,25 @@ export function Dashboard({
       {!cloud.me && (
         <div className="connection-banner">
           <div>
-            <strong>Retrouvez votre espace CoreTrace</strong>
+            <strong>{msg("Retrouvez votre espace CoreTrace")}</strong>
             <p>
-              Connectez-vous pour accéder aux organisations, aux quotas et aux
-              analyses cloud.
+              {msg(
+                "Connectez-vous pour accéder aux organisations, aux quotas et aux analyses cloud.",
+              )}
             </p>
           </div>
           <button onClick={login}>
-            Se connecter <ArrowRight size={15} />
+            {msg("Se connecter ")}
+            <ArrowRight size={15} />
           </button>
         </div>
       )}
       {workspace && localHistory.length > 0 && openLocalRun && (
         <section>
-          <h2>Analyses sur cette machine · {workspace.name}</h2>
+          <h2>
+            {msg("Analyses sur cette machine · ")}
+            {workspace.name}
+          </h2>
           <div className="job-rows">
             {localHistory.slice(0, 5).map((run) => (
               <button
@@ -317,10 +340,11 @@ export function Dashboard({
                 className="job-row"
                 onClick={() => openLocalRun(run)}
               >
-                <strong>{run.label}</strong>
+                <strong>{displayPath(run.label)}</strong>
                 <span>
                   {date(new Date(run.startedAt * 1000).toISOString())}
                 </span>
+                <LocalOutcomeBadge run={run} />
               </button>
             ))}
           </div>
@@ -330,16 +354,17 @@ export function Dashboard({
         <>
           <div className="section-heading">
             <div>
-              <h2>Analyses récentes</h2>
+              <h2>{msg("Analyses récentes")}</h2>
               <p className="muted small">
-                Les derniers résultats de l’organisation sélectionnée.
+                {msg("Les derniers résultats de l’organisation sélectionnée.")}
               </p>
             </div>
             <button
               className="text-button"
               onClick={() => navigate("analyses")}
             >
-              Tout voir <ArrowRight size={14} />
+              {msg("Tout voir ")}
+              <ArrowRight size={14} />
             </button>
           </div>
           <JobHistory

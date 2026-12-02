@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe as suite, expect, it, vi } from "vitest";
 import { desktop } from "./bridge";
 import type { CloudPhase } from "./types";
-import { describe, elapsed, running, useCloudRun } from "./useCloudRun";
+import { describe, running, useCloudRun } from "./useCloudRun";
 
 vi.mock("./bridge", () => ({
   native: true,
@@ -28,7 +28,7 @@ async function advance(ms: number) {
 }
 
 suite("useCloudRun", () => {
-  it("retries attachment, ticks through changing progress, and resets at phase transitions", async () => {
+  it("retries attachment, publishes real progress and skips updates for an unchanged phase", async () => {
     vi.useFakeTimers();
     const status = vi.mocked(desktop.cloudRunStatus);
     let phase: CloudPhase = { phase: "packing", files: 1, bytes: 42 };
@@ -47,25 +47,22 @@ suite("useCloudRun", () => {
     await advance(1000);
     await advance(250);
     expect(result.current.phase).toEqual(phase);
-    expect(result.current.seconds).toBe(0);
 
     phase = { phase: "packing", files: 2, bytes: 84 };
     await advance(1000);
     expect(result.current.phase).toEqual(phase);
-    expect(result.current.seconds).toBe(1);
     await advance(1000);
-    expect(result.current.seconds).toBe(2);
 
+    const stable = result.current;
+    await advance(3000);
+    expect(result.current).toBe(stable);
     phase = { phase: "verifying" };
     await advance(1000);
     expect(result.current.phase).toEqual(phase);
-    expect(result.current.seconds).toBe(0);
     await advance(1000);
-    expect(result.current.seconds).toBe(1);
 
     phase = { phase: "idle" };
     await advance(1000);
-    expect(result.current.seconds).toBe(0);
     const polls = status.mock.calls.length;
     const renders = observe.mock.calls.length;
     await advance(10000);
@@ -127,7 +124,6 @@ suite("useCloudRun", () => {
     await advance(1000);
     expect(result.current.phase).toEqual(phase);
     await advance(1000);
-    expect(result.current.seconds).toBe(1);
     expect(result.current.busy).toBe(true);
 
     phase = { phase: "done", job: "job" };
@@ -205,44 +201,29 @@ suite("useCloudRun", () => {
 });
 
 suite("describe", () => {
-  it("names every working phase with a figure that changes", () => {
-    // A frozen line reads as a hang when animations are off; each of these
-    // carries a count, a size or the clock so the reader can see it move.
-    expect(describe({ phase: "packing", files: 40, bytes: 2048 }, 3)).toBe(
-      "Préparation de l’archive : 40 fichiers (2 Ko) · 3 s",
+  it("reports measured progress without an elapsed time or historical estimate", () => {
+    expect(describe({ phase: "packing", files: 40, bytes: 2048 })).toBe(
+      "Préparation de l’archive : 40 fichiers (2 Ko)",
     );
     expect(
-      describe(
-        {
-          phase: "uploading",
-          files: 40,
-          total: 3 * 1024 * 1024,
-          transferred: 1024 * 1024,
-        },
-        65,
-      ),
-    ).toBe("Envoi de 40 fichiers (1.0 Mo sur 3.0 Mo) · 1 min 05 s");
-    expect(describe({ phase: "verifying" }, 2)).toBe(
-      "Vérification par la plateforme · 2 s",
+      describe({
+        phase: "uploading",
+        files: 40,
+        total: 3 * 1024 * 1024,
+        transferred: 1024 * 1024,
+      }),
+    ).toBe("Envoi de 40 fichiers (1.0 Mo sur 3.0 Mo)");
+    expect(describe({ phase: "verifying" })).toBe(
+      "Vérification par la plateforme",
     );
-    expect(describe({ phase: "quoting" }, 7)).toBe("Calcul du coût · 7 s");
-  });
-
-  it("estimates the remaining time only from measured runs", () => {
-    expect(describe({ phase: "running", job: "j" }, 10)).toBe(
-      "Analyse en cours dans le cloud · 10 s",
-    );
-    expect(describe({ phase: "running", job: "j" }, 10, 40)).toBe(
-      "Analyse en cours dans le cloud · 10 s · environ 30 s restant",
-    );
-    expect(describe({ phase: "running", job: "j" }, 50, 40)).toBe(
-      "Analyse en cours dans le cloud · 50 s · plus longue que d’habitude",
+    expect(describe({ phase: "running", job: "j" })).toBe(
+      "Analyse en cours dans le cloud",
     );
   });
 
   it("says nothing when nothing is happening", () => {
-    expect(describe({ phase: "idle" }, 0)).toBeNull();
-    expect(describe({ phase: "done", job: "j" }, 0)).toBeNull();
+    expect(describe({ phase: "idle" })).toBeNull();
+    expect(describe({ phase: "done", job: "j" })).toBeNull();
     expect(
       running({
         phase: "quoted",
@@ -252,6 +233,5 @@ suite("describe", () => {
         deadline: null,
       }),
     ).toBe(false);
-    expect(elapsed(0)).toBe("0 s");
   });
 });

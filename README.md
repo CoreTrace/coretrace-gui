@@ -41,13 +41,21 @@ production credentials are embedded in the preview.
   workspace. Retrying an uncertain submission keeps its idempotency key until inputs
   change or submission succeeds. Local edits are not uploaded by this workflow.
 - **Local analysis:** Open a C/C++ folder and choose **Analyser** in the code
-  workspace. On supported systems the first local run offers to download the
-  official CoreTrace analyser and shows the version and size before it starts.
-  Managed downloads cover Linux x64 (glibc 2.34+) and Apple Silicon (macOS 14+).
-  You can also choose an installed native `ctrace` executable in Settings.
-  Linux needs the system C library headers (for example `libc6-dev` on Ubuntu).
-  The analyser runs locally and the installed version works offline. Desktop
-  and analyser updates each require approval before downloading or installing.
+  workspace. Startup checks official releases in the background and prepares
+  the newest compatible stable analyser after verifying its SHA-256 digest.
+  A run started during initial preparation shares the download. Updates keep
+  the previous analyser until a new binary passes its startup check and any
+  active run finishes. The installed version remains usable offline, and a
+  custom `ctrace` chosen in Settings keeps priority. Desktop updates still
+  require approval.
+
+  | Host | Current official analyser availability |
+  | --- | --- |
+  | Linux x64 | v0.85.0 tarball, glibc 2.34+. Install the distribution’s C library headers, such as `libc6-dev` on Ubuntu. |
+  | macOS Apple Silicon | v0.85.0 disk image, macOS 14+. |
+  | Windows x64 | The official release needs a Windows x64 ZIP containing `coretrace-<version>-windows-amd64/bin/ctrace.exe`. Select a compatible local executable in Settings until it ships. |
+  | macOS Intel | The official release needs an Intel disk image. Select a compatible local executable in Settings until it ships. |
+
   SARIF findings, stdout/stderr and cancellation are available.
   Settings also accepts a tool configuration (`--config`) and the project's
   `compile_commands.json` (`--compile-commands`). The packaged configuration is
@@ -58,7 +66,15 @@ production credentials are embedded in the preview.
   and the matching build's `compile_commands.json` for compiler options. When none is
   selected, the desktop searches for a database containing the active file and otherwise
   generates a temporary entry with clang and the workspace's `include` directory.
-  Missing tools must be installed or excluded in the chosen configuration.
+  Readiness checks follow the selected tools and their configured executable
+  paths. The bundled configuration selects the built-in stack analyser.
+  Desktop can prepare and update flawfinder in its private directory using a
+  verified PyPI wheel, ctrace v0.85.0 or newer, and the machine’s Python 3
+  `venv` and `pip` support.
+  Its working launcher survives an offline or failed update. Cppcheck’s
+  Windows MSI and system packages, TscanCode, and IKOS with its matching LLVM
+  need a user-managed installation. Settings shows the recovery action for
+  each requested tool and provides a retry.
 
 The API defaults to `https://api.coretrace.fr/v1`. Set `CORETRACE_BASE_URL` before launch
 for another deployment; `/v1` is added if absent. HTTPS is required except for loopback

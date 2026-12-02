@@ -1,3 +1,5 @@
+import { language, msg } from "./i18n";
+import type { ConfigPayload } from "./toolOptions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktop, errorMessage, native } from "./bridge";
 import type { CloudPhase } from "./types";
@@ -18,12 +20,15 @@ export function running(phase: CloudPhase): boolean {
 
 export type CloudRunModel = {
   phase: CloudPhase;
-  /** Seconds since the current phase began. */
-  seconds: number;
   busy: boolean;
   /** Each resolves to whether the platform accepted the action; the reason
       for a refusal has already been shown. */
-  start: (workspace: string, org: string) => Promise<boolean>;
+  start: (
+    workspace: string,
+    org: string,
+    tools?: string[],
+    config?: ConfigPayload,
+  ) => Promise<boolean>;
   approve: (job: string) => Promise<boolean>;
   cancel: (job?: string) => Promise<boolean>;
 };
@@ -45,17 +50,14 @@ export function useCloudRun({
 }): CloudRunModel {
   const [status, setStatus] = useState<{
     phase: CloudPhase;
-    startedAt: number;
     needsRefresh: boolean;
   } | null>(null);
   const [pending, setPending] = useState(0);
-  const [clock, setClock] = useState(0);
   const statusRequest = useRef(0);
   const phase = status?.phase ?? IDLE;
-  const startedAt = running(phase) ? status?.startedAt : undefined;
   const busy = pending > 0;
   const watching =
-    status === null || status.needsRefresh || busy || startedAt !== undefined;
+    status === null || status.needsRefresh || busy || running(phase);
   // Runs already announced. A run finishes once, however many times the status
   // is polled afterwards.
   const announced = useRef(new Set<string>());
@@ -67,7 +69,6 @@ export function useCloudRun({
     try {
       const next = await desktop.cloudRunStatus();
       if (request !== statusRequest.current) return;
-      const observedAt = Date.now();
       setStatus((current) => {
         if (
           current &&
@@ -80,16 +81,7 @@ export function useCloudRun({
             ? { ...current, needsRefresh: false }
             : current;
         }
-        const samePhase =
-          current?.phase.phase === next.phase &&
-          (next.phase !== "running" ||
-            (current.phase.phase === "running" &&
-              current.phase.job === next.job));
-        return {
-          phase: next,
-          startedAt: samePhase ? current.startedAt : observedAt,
-          needsRefresh: false,
-        };
+        return { phase: next, needsRefresh: false };
       });
     } catch {
       if (request !== statusRequest.current) return;
@@ -126,15 +118,6 @@ export function useCloudRun({
       clearTimeout(timer);
     };
   }, [poll, watching]);
-
-  useEffect(() => {
-    if (startedAt === undefined) return;
-    // Animations may be switched off system-wide, and then nothing can turn. A
-    // count that ticks every second is motion the reader can trust: it is the
-    // real elapsed time, not decoration.
-    const tick = setInterval(() => setClock(Date.now()), 1000);
-    return () => clearInterval(tick);
-  }, [startedAt]);
 
   useEffect(() => {
     if (phase.phase === "done" && !announced.current.has(phase.job)) {
@@ -202,13 +185,15 @@ export function useCloudRun({
 
   return {
     phase,
-    seconds:
-      startedAt === undefined
-        ? 0
-        : Math.max(0, Math.floor((clock - startedAt) / 1000)),
     busy,
-    start: (workspace, org) =>
-      guard(() => desktop.startCloudRun(workspace, org)),
+    start: (workspace, org, tools, config) =>
+      guard(() =>
+        config
+          ? desktop.startCloudRun(workspace, org, tools, config)
+          : tools?.length
+            ? desktop.startCloudRun(workspace, org, tools)
+            : desktop.startCloudRun(workspace, org),
+      ),
     approve: (job) => guard(() => desktop.confirmCloudRun(job)),
     cancel: (job) => guard(() => desktop.cancelCloudRun(job)),
   };
@@ -218,71 +203,67 @@ export function quoteDetails({
   org,
   deadline,
 }: Extract<CloudPhase, { phase: "quoted" }>): string {
-  return `Organisation : ${org} · ${
+  return msg(
+    "Organisation : {0} · {1}",
+    org,
     deadline
-      ? `Valable jusqu’au ${new Date(deadline).toLocaleString("fr-FR")}`
-      : "Échéance non communiquée"
-  }`;
+      ? msg(
+          "Valable jusqu’au {0}",
+          new Date(deadline).toLocaleString(language()),
+        )
+      : msg("Échéance non communiquée"),
+  );
 }
 
 export function quoteExpiredMessage(org: string): string {
-  return `Le devis pour ${org} a expiré. Relancez l’analyse pour obtenir un nouveau devis.`;
+  return msg(
+    "Le devis pour {0} a expiré. Relancez l’analyse pour obtenir un nouveau devis.",
+    org,
+  );
 }
 
 function megabytes(bytes: number): string {
   return bytes < 1024 * 1024
-    ? `${Math.max(1, Math.round(bytes / 1024))} Ko`
-    : `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+    ? msg("{0} Ko", Math.max(1, Math.round(bytes / 1024)))
+    : msg("{0} Mo", (bytes / (1024 * 1024)).toFixed(1));
 }
 
-/** mm:ss since a phase began. */
-export function elapsed(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return m > 0 ? `${m} min ${String(s).padStart(2, "0")} s` : `${s} s`;
-}
-
-/**
- * What the run is doing right now, in one line, or null when nothing is.
- * Shared by the panel in the Analyses tab and the notice everywhere else, so
- * the reader is told the same thing wherever they look.
- *
- * Every line carries a figure that changes — a count, a size, the seconds —
- * because animations may be switched off system-wide, and a line that changes
- * is the only proof that anything is still happening.
- */
-export function describe(
-  phase: CloudPhase,
-  seconds: number,
-  typical?: number,
-): string | null {
-  const time = elapsed(seconds);
+export function describe(phase: CloudPhase): string | null {
   switch (phase.phase) {
     case "packing":
-      return `Préparation de l’archive : ${phase.files} fichiers (${megabytes(phase.bytes)}) · ${time}`;
+      return msg(
+        "Préparation de l’archive : {0} fichiers ({1})",
+        phase.files,
+        megabytes(phase.bytes),
+      );
     case "uploading":
-      return `Envoi de ${phase.files} fichiers (${phase.transferred ? megabytes(phase.transferred) : "0 Ko"} sur ${megabytes(phase.total)}) · ${time}`;
+      return msg(
+        "Envoi de {0} fichiers ({1} sur {2})",
+        phase.files,
+        phase.transferred ? megabytes(phase.transferred) : msg("0 Ko"),
+        megabytes(phase.total),
+      );
     case "verifying":
-      return `Vérification par la plateforme · ${time}`;
+      return msg("Vérification par la plateforme");
     case "quoting":
-      return `Calcul du coût · ${time}`;
+      return msg("Calcul du coût");
     case "stop_requested":
-      return "Arrêt demandé…";
-    case "running": {
-      const base = `Analyse en cours dans le cloud · ${time}`;
-      if (typical === undefined) return base;
-      return seconds < typical
-        ? `${base} · environ ${elapsed(typical - seconds)} restant`
-        : `${base} · plus longue que d’habitude`;
-    }
+      return msg("Arrêt demandé…");
+    case "running":
+      return msg("Analyse en cours dans le cloud");
     case "rejected":
-      return `Analyse refusée. ${phase.reason}`;
+      return msg("Analyse refusée. {0}", phase.reason);
     case "detached":
-      return `Suivi de l’analyse interrompu. Consultez le statut dans l’historique cloud. ${phase.reason}`;
+      return msg(
+        "Suivi de l’analyse interrompu. Consultez le statut dans l’historique cloud. {0}",
+        phase.reason,
+      );
     case "cancelled":
       return phase.spent
-        ? "Analyse annulée. Les CTU réservés suivent les règles de la plateforme."
-        : "Analyse annulée. Aucun CTU n’a été débité.";
+        ? msg(
+            "Analyse annulée. Les CTU réservés suivent les règles de la plateforme.",
+          )
+        : msg("Analyse annulée. Aucun CTU n’a été débité.");
     default:
       return null;
   }

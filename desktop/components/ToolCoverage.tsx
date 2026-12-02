@@ -1,6 +1,44 @@
+import { language, msg, subscribeLanguage } from "../i18n";
 import { useState, useEffect, useSyncExternalStore } from "react";
 import { desktop, errorMessage, native } from "../bridge";
-import type { ToolStatus } from "../types";
+import type { ToolIssue, ToolStatus } from "../types";
+
+const origins: Record<NonNullable<ToolStatus["origin"]>, string> = {
+  ctrace: "Inclus avec ctrace",
+  distribution: "Inclus dans la distribution",
+  configured: "Chemin configuré",
+};
+
+const issues: Record<ToolIssue["kind"], string> = {
+  configuration: "La configuration des outils est illisible ou invalide.",
+  configurationSize: "La configuration des outils dépasse 1 Mio.",
+  lookup: "Impossible de vérifier les paquets flawfinder.",
+  metadata: "Les métadonnées du paquet flawfinder sont invalides.",
+  unsupported: "Aucun paquet Python portable vérifié pour flawfinder.",
+  download: "Impossible de télécharger le paquet flawfinder.",
+  integrity:
+    "Le paquet flawfinder a échoué à la vérification de sa taille ou de son SHA-256.",
+  pythonMissing: "Python 3 est introuvable.",
+  environment:
+    "Impossible de préparer l’environnement Python privé de flawfinder.",
+  launch: "Le programme flawfinder installé ne démarre pas.",
+  version: "La version flawfinder n’est pas compatible avec le paquet demandé.",
+  storage: "Impossible d’accéder aux fichiers des outils locaux.",
+};
+
+export function describeToolIssue(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "kind" in error &&
+    typeof error.kind === "string" &&
+    Object.hasOwn(issues, error.kind)
+  ) {
+    const issue = error as ToolIssue;
+    return [msg(issues[issue.kind]), issue.detail].filter(Boolean).join(" ");
+  }
+  return errorMessage(error);
+}
 
 let cached: { key: string; probe: Promise<ToolStatus[]> } | undefined;
 let revision = 0;
@@ -18,37 +56,32 @@ export function invalidateCoverage() {
   revision++;
   for (const listener of listeners) listener();
 }
-function probe(key: string) {
+export function prepareCoverage(key: string) {
   if (cached?.key === key) return cached.probe;
-  const pending = desktop
-    .probeTools()
-    .then((rows) => {
-      if (!rows.length) throw new Error("Aucun outil n’a pu être vérifié.");
-      return rows;
-    })
-    .catch((e) => {
-      if (cached?.probe === pending) cached = undefined;
-      throw e;
-    });
+  const pending = desktop.probeTools().catch((e) => {
+    if (cached?.probe === pending) cached = undefined;
+    throw e;
+  });
   cached = { key, probe: pending };
   return pending;
 }
 export function ToolCoverage({ analyser }: { analyser: string }) {
   const configuration = useSyncExternalStore(observe, getRevision, getRevision);
+  useSyncExternalStore(subscribeLanguage, language, language);
   const [attempt, setAttempt] = useState(0);
   const [coverage, setCoverage] = useState<ToolStatus[] | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     if (!native) return;
     let active = true;
     setCoverage(null);
-    setError("");
-    void probe(analyser).then(
+    setError(null);
+    void prepareCoverage(analyser).then(
       (rows) => {
         if (active) setCoverage(rows);
       },
       (e) => {
-        if (active) setError(errorMessage(e));
+        if (active) setError(e);
       },
     );
     return () => {
@@ -59,30 +92,46 @@ export function ToolCoverage({ analyser }: { analyser: string }) {
   if (error)
     return (
       <p role="alert">
-        Couverture des outils indisponible. {error}{" "}
+        {msg("Couverture des outils indisponible. ")}
+        {describeToolIssue(error)}{" "}
         <button onClick={() => setAttempt((n) => n + 1)}>
-          Revérifier les outils
+          {msg("Revérifier les outils")}
         </button>
       </p>
     );
   return (
-    <p className="muted small tool-probe" role="status">
+    <div className="muted small tool-probe" role="status">
       {coverage === null ? (
-        "Vérification des outils locaux…"
+        msg("Vérification des outils locaux…")
       ) : (
         <>
           {coverage.map((tool) => (
-            <span key={tool.name} className={tool.found ? "found" : "absent"}>
+            <p key={tool.name} className={tool.found ? "found" : "absent"}>
               {tool.found ? "✓" : "✗"} {tool.name}
-            </span>
+              {tool.version && ` · ${tool.version}`}
+              {tool.origin && <> · {msg(origins[tool.origin])}</>}
+              {tool.setupIssue && <> · {describeToolIssue(tool.setupIssue)}</>}
+              {tool.action && <> · {msg(tool.action)}</>}
+            </p>
           ))}
           {coverage.some((tool) => !tool.found) ? (
-            <span>— les outils absents ne produisent aucun résultat.</span>
+            <>
+              <span>
+                {msg("Les outils absents ne produisent aucun résultat.")}
+              </span>
+              <button onClick={invalidateCoverage}>
+                {msg("Revérifier les outils")}
+              </button>
+            </>
+          ) : !coverage.length ? (
+            <span>
+              {msg("Aucun outil sélectionné dans cette configuration.")}
+            </span>
           ) : (
-            <span>Tous les outils vérifiés sont disponibles.</span>
+            <span>{msg("Tous les outils vérifiés sont disponibles.")}</span>
           )}
         </>
       )}
-    </p>
+    </div>
   );
 }

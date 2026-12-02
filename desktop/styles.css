@@ -389,7 +389,7 @@ small,
 }
 .app-status {
   border-top: 1px solid var(--line);
-  height: 27px;
+  min-height: 27px;
   flex-shrink: 0;
   padding: 0 20px;
   display: flex;
@@ -522,6 +522,7 @@ small,
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  justify-content: flex-start;
   text-align: left;
   padding: 21px 19px 20px;
   border: 1px solid var(--line-strong);
@@ -537,6 +538,7 @@ small,
 .action-icon {
   width: 40px;
   height: 40px;
+  flex-shrink: 0;
   display: grid;
   place-items: center;
   border-radius: 8px;
@@ -568,6 +570,9 @@ small,
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
+}
+.metrics + .action-grid {
+  margin-top: 24px;
 }
 .metrics article {
   padding: 22px 20px;
@@ -629,6 +634,9 @@ small,
 }
 .job-row + .job-row {
   border-top: 1px solid var(--line);
+}
+.job-row:focus-visible {
+  outline-offset: -2px;
 }
 .job-symbol {
   width: 34px;
@@ -696,6 +704,44 @@ small,
 .badge.queued {
   color: var(--text-2);
   background: var(--surface-3);
+}
+.outcome-badge.success {
+  color: #b7f4ce;
+  background: #19362a;
+  border-color: #467f63;
+}
+.outcome-badge.findings {
+  color: #ffcfad;
+  background: #46291e;
+  border-color: #a76c47;
+}
+.outcome-badge.warning {
+  color: #ffe5a0;
+  background: #3c3017;
+  border-color: #97772f;
+}
+.outcome-badge.failure {
+  color: #ffbfc2;
+  background: #46272d;
+  border-color: #a55f69;
+}
+.outcome-badge.cancelled {
+  color: #d7d2dd;
+  background: #333038;
+  border-color: #77707e;
+}
+.outcome-badge.pending {
+  color: #e6ccff;
+  background: #38294b;
+  border-color: #8465a8;
+}
+.outcome-badge.active {
+  color: #c1e2ff;
+  background: #25364a;
+  border-color: #527da5;
+}
+.history-more {
+  margin-top: 12px;
 }
 .resume-card {
   width: 100%;
@@ -906,7 +952,7 @@ summary {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 18px 0;
+  padding-block: 18px;
   border-bottom: 1px solid var(--line-strong);
 }
 .setting-row p {
@@ -923,12 +969,51 @@ summary {
 .settings > .panel > .inline {
   margin-bottom: 12px;
 }
+.cloud-upload-settings textarea {
+  width: 100%;
+  margin: 8px 0 12px;
+  resize: vertical;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: inherit;
+  padding: 10px 12px;
+  font-family: monospace;
+}
+.cloud-upload-settings textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
 .workspace-host {
   height: 100%;
   min-height: 0;
 }
 .workspace-host[hidden] {
   display: none;
+}
+.workspace-with-return:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+.workspace-with-return > .workspace-host {
+  height: auto;
+  flex: 1;
+}
+.source-navigation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  min-width: 0;
+}
+.source-navigation > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 12px;
 }
 .ide {
   --workspace-header-height: 44px;
@@ -1073,9 +1158,45 @@ summary {
   gap: 10px;
   flex-shrink: 0;
 }
+.active-project {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+  font-weight: 600;
+}
+.active-project .folder-picker {
+  min-width: 0;
+  text-overflow: ellipsis;
+  color: var(--text);
+  border-color: var(--line-hover);
+}
+.active-project > svg {
+  flex-shrink: 0;
+}
+.launch-target {
+  display: grid;
+  gap: 8px;
+}
+.launch-target > div {
+  display: grid;
+  grid-template-columns: minmax(75px, auto) minmax(0, 1fr);
+  gap: 8px;
+}
+.launch-target dt {
+  color: var(--muted);
+}
+.launch-target dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .workspace-toolbar {
   height: var(--workspace-header-height);
   padding-block: 0;
+}
+.workspace-toolbar .conflict-action {
+  border-color: var(--accent);
 }
 .editor-toolbar > span {
   color: var(--muted);
@@ -1287,17 +1408,27 @@ dialog label {
     grid-template-columns: 1fr;
   }
   .action-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-content: center;
+    gap: 6px 14px;
     min-height: 120px;
-    padding-left: 75px;
-    justify-content: center;
+    padding: 18px;
   }
   .action-icon {
-    position: absolute;
-    left: 18px;
-    top: 25px;
+    grid-area: 1 / 1 / 3;
+    margin-bottom: 0;
+  }
+  .action-card strong {
+    grid-area: 1 / 2;
+  }
+  .action-card > span:not(.action-icon) {
+    grid-area: 2 / 2;
+    max-width: none;
   }
   .action-card > svg:last-child {
-    top: 30px;
+    grid-area: 1 / 3;
+    position: static;
   }
   .metrics {
     grid-template-columns: 1fr;
@@ -1420,6 +1551,58 @@ dialog label {
 .finding.placeholder {
   pointer-events: none;
 }
+.finding-source {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.finding-source-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.finding-source pre {
+  padding: 4px 0;
+  overflow: auto;
+  white-space: pre;
+}
+.finding-source pre:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.source-excerpt-line {
+  display: flex;
+  min-width: max-content;
+  line-height: 1.55;
+}
+.source-excerpt-line.highlighted {
+  background: #472525;
+  box-shadow: inset 3px 0 var(--accent);
+}
+.source-gutter {
+  min-width: 4ch;
+  margin-right: 1ch;
+  padding-left: 1ch;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+.source-excerpt-line code {
+  padding-right: 1ch;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .findings-loading .skeleton {
+    animation: findings-pulse 1.5s ease-in-out infinite alternate;
+  }
+}
+@keyframes findings-pulse {
+  from {
+    opacity: 0.5;
+  }
+  to {
+    opacity: 1;
+  }
+}
 .skeleton {
   background: var(--surface-2);
   border-radius: 4px;
@@ -1451,6 +1634,10 @@ dialog label {
 
 /* One section per open folder in the explorer, so a second folder does not hide
    the first. The folder being edited is the one whose name is not dimmed. */
+.explorer-root.active-root > .explorer-heading {
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 var(--accent);
+}
 .explorer-root + .explorer-root {
   margin-top: 4px;
   border-top: 1px solid var(--line);
@@ -1604,8 +1791,14 @@ dialog label {
 .app-status .grow {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 2px 12px;
   min-width: 0;
+}
+.app-status .footer-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .app-status .text-button {
   padding: 0 4px;
@@ -1703,27 +1896,233 @@ dialog textarea {
   font: inherit;
 }
 
-.launch-options {
-  display: grid;
-  gap: 12px;
+.launch-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(660px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  padding: clamp(12px, 3vw, 22px);
+  overflow: hidden;
 }
 
-.launch-options > div {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 14px;
-}
-
-.launch-options h3 {
+.launch-dialog > header,
+.launch-dialog .launch-target,
+.launch-dialog > .launch-notice,
+.launch-dialog > footer {
+  flex-shrink: 0;
   margin: 0;
 }
 
-.launch-options .inline {
+.launch-dialog > header h2 {
+  overflow-wrap: anywhere;
+}
+
+.launch-mode {
+  display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
-  margin-bottom: 6px;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.launch-dialog .launch-mode label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.launch-dialog .launch-mode label:has(input:checked) {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.launch-mode input[type="radio"] {
+  margin: 0;
+  width: auto;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.launch-dialog .launch-target {
+  gap: 4px;
+  max-height: 76px;
+  overflow: auto;
+}
+
+.launch-dialog .launch-options {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+  scrollbar-gutter: stable;
+  padding-right: 6px;
+}
+
+.launch-options p {
+  margin: 8px 0;
+}
+
+.launch-dialog > footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.launch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.launch-actions:empty {
+  display: none;
+}
+
+.launch-actions button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.launch-actions:last-child {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.tool-picker {
+  border: 0;
+  margin: 8px 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.tool-picker legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.tool-options-editor {
+  min-width: 0;
+  margin: 16px 0;
+  gap: 12px;
+}
+
+.tool-options-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tool-options-mode button[aria-pressed="false"] svg {
+  visibility: hidden;
+}
+
+.tool-options-mode button[aria-pressed="true"] {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.tool-options-editor > details {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.tool-options-editor summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.tool-options-editor summary ~ * {
+  margin-top: 12px;
+}
+
+.tool-options-group {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-inline: 0;
+  padding: 10px 12px 12px;
+}
+
+.tool-options-group legend {
+  padding-inline: 4px;
+}
+
+.tool-option-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.tool-option-field > small {
+  display: grid;
+  gap: 4px;
+}
+
+.tool-option-field > button {
+  justify-self: start;
 }
 
 progress {
   max-width: 100%;
   accent-color: var(--accent);
+}
+
+.quote-decision,
+.run-outcome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+}
+.quote-decision {
+  width: 100%;
+}
+.quote-decision details {
+  margin-top: 6px;
+  font-size: 0.875rem;
+}
+.quote-decision summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.quote-decision details p {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+.quote-actions,
+.run-outcome > span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.run-outcome {
+  margin-top: 12px;
+}
+
+.quote-tools {
+  max-height: 12rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }

@@ -7,14 +7,16 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { createRef, useEffect, useRef } from "react";
+import { createRef, useLayoutEffect, useRef } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OnMount } from "@monaco-editor/react";
 import { WorkspaceEditor, type EditorHandle } from "./WorkspaceEditor";
+import { isMakefile } from "./makefile";
+import { workspaceLabel } from "../pathLabels";
 import { ConfirmProvider } from "../components/Dialog";
 import { desktop } from "../bridge";
-import type { Document } from "../types";
+import type { Document, WorkspaceDiagnostics } from "../types";
 
 vi.mock("../bridge", () => ({
   desktop: {
@@ -23,6 +25,7 @@ vi.mock("../bridge", () => ({
     save: vi.fn(),
     saveCopy: vi.fn(),
     allFiles: vi.fn(),
+    verifyDiagnosticFile: vi.fn(),
   },
   errorMessage: (e: unknown) => String(e),
 }));
@@ -35,12 +38,17 @@ const models = vi.hoisted(
         version: number;
         getAlternativeVersionId: () => number;
         getValue: () => string;
+        isDisposed: () => boolean;
+        getLineCount: () => number;
+        getLineFirstNonWhitespaceColumn: () => number;
+        getLineMaxColumn: () => number;
         setValue: (text: string) => void;
         dispose: () => void;
       }
     >(),
 );
 const reads = vi.hoisted(() => vi.fn());
+const setModelMarkers = vi.hoisted(() => vi.fn());
 vi.mock("@monaco-editor/react", () => ({
   loader: { config: vi.fn() },
   default: ({
@@ -56,7 +64,8 @@ vi.mock("@monaco-editor/react", () => ({
     const currentPath = useRef(path);
     const modelChanged = useRef<() => void>(null);
     const contentChanged = useRef<() => void>(null);
-    useEffect(() => {
+    // Monaco has a model and edit listeners by the time its buffer accepts input.
+    useLayoutEffect(() => {
       const field = input.current!;
       const model: NonNullable<ReturnType<typeof models.get>> = models.get(
         path,
@@ -68,6 +77,11 @@ vi.mock("@monaco-editor/react", () => ({
           reads();
           return model.value;
         },
+        isDisposed: () => !models.has(path),
+        getLineCount: () => model.value.split("\n").length,
+        getLineFirstNonWhitespaceColumn: () => 1,
+        getLineMaxColumn: (line = 1) =>
+          model.value.split("\n")[line - 1].length + 1,
         setValue: (text: string) => {
           model.value = text;
           model.version++;
@@ -81,7 +95,7 @@ vi.mock("@monaco-editor/react", () => ({
       field.value = model.value;
       modelChanged.current?.();
     }, [path]);
-    useEffect(() => {
+    useLayoutEffect(() => {
       onMount(
         {
           focus() {},
@@ -118,14 +132,44 @@ vi.mock("@monaco-editor/react", () => ({
   },
 }));
 vi.mock("monaco-editor/esm/vs/editor/editor.api", () => ({
+  languages: {
+    register: vi.fn(),
+    setLanguageConfiguration: vi.fn(),
+    setMonarchTokensProvider: vi.fn(),
+  },
   Uri: { parse: (uri: string) => uri },
-  editor: { getModel: (uri: string) => models.get(uri) },
+  MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
+  editor: { getModel: (uri: string) => models.get(uri), setModelMarkers },
 }));
 vi.mock("monaco-editor/esm/vs/basic-languages/monaco.contribution", () => ({}));
 vi.mock("monaco-editor/esm/vs/editor/editor.worker?worker", () => ({
   default: class {},
 }));
 afterEach(cleanup);
+it("recognizes Makefiles by basename and make include files by extension", () => {
+  for (const path of [
+    "Makefile",
+    "src/makefile",
+    "build/GNUmakefile",
+    "BSDmakefile",
+    "config/rules.mk",
+    "windows\\build.mak",
+  ])
+    expect(isMakefile(path)).toBe(true);
+  for (const path of ["Makefile.txt", "Makefile/main.c", "README"])
+    expect(isMakefile(path)).toBe(false);
+});
+it("distinguishes equally named Windows projects by their shortest unique paths", () => {
+  const roots = ["team-a", "team-b"].map((id) => ({
+    id,
+    name: "project",
+    path: ["C:", "shared", id, "project"].join("\\"),
+  }));
+  expect(roots.map((root) => workspaceLabel(root, roots))).toEqual([
+    "team-a/project",
+    "team-b/project",
+  ]);
+});
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute("open", "");
@@ -146,7 +190,7 @@ beforeEach(() => {
     revision: "revision-1",
   });
 });
-async function openEditor() {
+async function openEditor(diagnostics?: WorkspaceDiagnostics) {
   const notify = vi.fn();
   const dirty = vi.fn();
   render(
@@ -156,6 +200,7 @@ async function openEditor() {
         dirtyChanged={dirty}
         run={vi.fn()}
         busy={false}
+        diagnostics={diagnostics}
         notify={notify}
       />
     </ConfirmProvider>,
@@ -166,6 +211,143 @@ async function openEditor() {
   await screen.findByRole("textbox", { name: "Editor buffer" });
   return { notify, dirty };
 }
+const diagnostics: WorkspaceDiagnostics = {
+  runId: "latest",
+  findings: [
+    {
+      path: "file:///C:/project/main.ts",
+      line: 1,
+      rule: "rule1",
+      level: "warning",
+      message: "Finding",
+    },
+    {
+      path: "main.ts",
+      line: 200,
+      rule: "",
+      level: "error",
+      message: "Out of range",
+    },
+    {
+      path: "C:/other/main.ts",
+      line: 1,
+      rule: "",
+      level: "error",
+      message: "Other workspace",
+    },
+  ],
+};
+
+it("marks only verified source locations and clears squiggles on the first draft edit", async () => {
+  vi.mocked(desktop.verifyDiagnosticFile).mockResolvedValue(true);
+  await openEditor(diagnostics);
+  await waitFor(() =>
+    expect(setModelMarkers).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "coretrace",
+      [
+        expect.objectContaining({
+          message: "Finding",
+          startLineNumber: 1,
+          severity: 4,
+          code: "rule1",
+        }),
+      ],
+    ),
+  );
+  expect(desktop.verifyDiagnosticFile).toHaveBeenCalledWith(
+    "workspace-1",
+    "latest",
+    "main.ts",
+    "revision-1",
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Editor buffer" }), {
+    target: { value: "edited" },
+  });
+  expect(setModelMarkers).toHaveBeenLastCalledWith(
+    expect.anything(),
+    "coretrace",
+    [],
+  );
+});
+
+it("uses valid report columns and clamps ranges to the model", async () => {
+  vi.mocked(desktop.read).mockResolvedValue({
+    content: "original\nline",
+    revision: "revision-1",
+  });
+  vi.mocked(desktop.verifyDiagnosticFile).mockResolvedValue(true);
+  const finding = diagnostics.findings[0];
+  await openEditor({
+    runId: "latest",
+    findings: [
+      { ...finding, startColumn: 3, endLine: 2, endColumn: 2 },
+      { ...finding, startColumn: 50, endLine: 1, endColumn: 1 },
+    ],
+  });
+  await waitFor(() =>
+    expect(setModelMarkers).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "coretrace",
+      [
+        expect.objectContaining({
+          startLineNumber: 1,
+          startColumn: 3,
+          endLineNumber: 2,
+          endColumn: 2,
+        }),
+        expect.objectContaining({
+          startLineNumber: 1,
+          startColumn: 8,
+          endLineNumber: 1,
+          endColumn: 9,
+        }),
+      ],
+    ),
+  );
+});
+
+it("ignores a verification response that returns after the model changes", async () => {
+  let resolve!: (value: boolean) => void;
+  vi.mocked(desktop.verifyDiagnosticFile).mockImplementation(
+    () =>
+      new Promise((complete) => {
+        resolve = complete;
+      }),
+  );
+  await openEditor(diagnostics);
+  await waitFor(() => expect(desktop.verifyDiagnosticFile).toHaveBeenCalled());
+  fireEvent.change(screen.getByRole("textbox", { name: "Editor buffer" }), {
+    target: { value: "edited during verification" },
+  });
+  await act(async () => resolve(true));
+  expect(
+    setModelMarkers.mock.calls.every(([, , markers]) => markers.length === 0),
+  ).toBe(true);
+});
+
+it("revalidates the active diagnostic document on window focus", async () => {
+  vi.mocked(desktop.verifyDiagnosticFile)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(false);
+  await openEditor(diagnostics);
+  await waitFor(() =>
+    expect(setModelMarkers).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "coretrace",
+      [expect.objectContaining({ message: "Finding" })],
+    ),
+  );
+  fireEvent.focus(window);
+  await waitFor(() =>
+    expect(desktop.verifyDiagnosticFile).toHaveBeenCalledTimes(2),
+  );
+  expect(setModelMarkers).toHaveBeenLastCalledWith(
+    expect.anything(),
+    "coretrace",
+    [],
+  );
+});
 it("keeps edits made while an earlier save is in flight", async () => {
   let finish!: (document: Document) => void;
   vi.mocked(desktop.save).mockImplementation(
