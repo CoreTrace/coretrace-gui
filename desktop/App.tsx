@@ -129,6 +129,34 @@ function announceCloudRun(
   }
 }
 
+function makeSourceExcerpt(
+  project: string,
+  relative: string,
+  document: Document,
+  line: number,
+  revision?: string,
+  matchesAnalysis?: boolean,
+): SourceExcerpt {
+  const lines = document.content.split(/\r?\n/);
+  if (!Number.isInteger(line) || line < 1 || line > lines.length) {
+    throw new Error(
+      msg("Le numéro de ligne est absent ou hors du fichier disponible."),
+    );
+  }
+  const firstLine = Math.max(1, line - 4);
+  return {
+    project: project,
+    path: relative,
+    line,
+    firstLine,
+    lines: lines
+      .slice(firstLine - 1, line + 4)
+      .map((text) => (text.length > 2000 ? text.slice(0, 2000) + "…" : text)),
+    revision,
+    matchesAnalysis,
+  };
+}
+
 export default function App() {
   useLanguage();
   const cloud = useCloud();
@@ -381,16 +409,10 @@ export default function App() {
   }, [folderRunning]);
   // A cloud run started from the editor is still the reader's run when they
   // move to another tab, so it is owned here and reports itself in notices.
-  const uploadedJobs = useRef(new Map<string, Workspace>());
   const [finishedJob, setFinishedJob] = useState("");
   const cloudRun = useCloudRun({
     notify: setMessage,
     onFinished: (job) => {
-      if (cloudTarget)
-        uploadedJobs.current.set(
-          `${cloudTarget.scope}/${job}`,
-          cloudTarget.workspace,
-        );
       setFinishedJob(job);
       void cloud.refresh(["jobs", "limits"]);
     },
@@ -831,10 +853,82 @@ export default function App() {
     setReportEntry(undefined);
   }, [page, reportEntry]);
   const findRequest = useRef(0);
+  const registerReportFolder = (target: Workspace) => {
+    setWorkspaces((current) =>
+      current.some((item) => item.id === target.id)
+        ? current
+        : [...current, target],
+    );
+  };
+  const uploadExcerpt = async (
+    target: Workspace,
+    relative: string,
+    document: Document,
+    line: number,
+    source: Extract<FindingSource, { kind: "upload" }>,
+  ) => {
+    const matches = await desktop
+      .verifyDiagnosticFile(
+        target.id,
+        source.jobId,
+        relative,
+        document.revision,
+        source.orgId,
+      )
+      .catch(() => false);
+    return makeSourceExcerpt(
+      target.name,
+      relative,
+      document,
+      line,
+      undefined,
+      matches,
+    );
+  };
+  const linkUpload = async (
+    path: string,
+    line: number,
+    source: Extract<FindingSource, { kind: "upload" }>,
+    useActive: boolean,
+  ) => {
+    const target = useActive ? workspace : await desktop.chooseWorkspace();
+    if (!target) return null;
+    registerReportFolder(target);
+    const relative = workspaceRelativePath(path, target.path);
+    const document = await desktop.read(target.id, relative);
+    const excerpt = await uploadExcerpt(
+      target,
+      relative,
+      document,
+      line,
+      source,
+    );
+    if (activeCloudScope.current !== cloudScope) return null;
+    await desktop.rememberReportWorkspace(
+      source.orgId,
+      source.jobId,
+      target.id,
+    );
+    return excerpt;
+  };
   const readFindingSource = async (
     path: string,
     source: Exclude<FindingSource, { kind: "unknown" }>,
   ) => {
+    if (source.kind === "upload") {
+      const target = await desktop.openReportWorkspace(
+        source.orgId,
+        source.jobId,
+      );
+      if (!target)
+        throw new Error(
+          msg("Associez le dossier de ce projet pour afficher le code."),
+        );
+      registerReportFolder(target);
+      const relative = workspaceRelativePath(path, target.path);
+      const document = await desktop.read(target.id, relative);
+      return { workspace: target, relative, document };
+    }
     const from = activeWorkspace.current;
     const candidates =
       source.kind === "workspace"
@@ -888,34 +982,32 @@ export default function App() {
         ),
       );
     }
-    if (source.kind === "workspace" && source.historical) {
-      throw new Error(
-        msg(
-          "Ce rapport historique ne conserve pas le fichier tel qu’il était lors de l’analyse.",
-        ),
-      );
-    }
     const { workspace, relative, document } = await readFindingSource(
       path,
       source,
     );
-    const lines = document.content.split(/\r?\n/);
-    if (!Number.isInteger(line) || line < 1 || line > lines.length) {
-      throw new Error(
-        msg("Le numéro de ligne est absent ou hors du fichier disponible."),
-      );
-    }
-    const firstLine = Math.max(1, line - 4);
-    return {
-      project: workspace.name,
-      path: relative,
+    if (source.kind === "upload")
+      return uploadExcerpt(workspace, relative, document, line, source);
+    const matchesAnalysis =
+      source.kind === "workspace" && source.historical
+        ? !!source.runId &&
+          (await desktop
+            .verifyDiagnosticFile(
+              workspace.id,
+              source.runId,
+              relative,
+              document.revision,
+            )
+            .catch(() => false))
+        : undefined;
+    return makeSourceExcerpt(
+      workspace.name,
+      relative,
+      document,
       line,
-      firstLine,
-      lines: lines
-        .slice(firstLine - 1, line + 4)
-        .map((text) => (text.length > 2000 ? text.slice(0, 2000) + "…" : text)),
-      revision: source.kind === "revision" ? source.commit : undefined,
-    };
+      source.kind === "revision" ? source.commit : undefined,
+      matchesAnalysis,
+    );
   };
   const openFinding = async (
     path: string,
@@ -983,7 +1075,7 @@ export default function App() {
       if (request !== findRequest.current || activeWorkspace.current !== from)
         return;
       setWorkspace(target);
-      activeWorkspace.current = target.id;
+      rememberActive(target);
       setFindingReturn({
         report:
           selectedJob?.source?.repo_full_name ??
@@ -1313,11 +1405,7 @@ export default function App() {
               openFinding={(path, line, source) =>
                 void openFinding(path, line, source)
               }
-              uploadedSource={
-                selectedJob
-                  ? uploadedJobs.current.get(`${cloudScope}/${selectedJob.id}`)
-                  : undefined
-              }
+              linkUpload={linkUpload}
               local={local}
               localWorkspace={localReport?.workspace}
               localRunning={localRunning}

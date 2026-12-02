@@ -32,6 +32,8 @@ pub fn run() {
             updates::install_desktop_update,
             workspace::choose_workspace,
             workspace::workspaces,
+            workspace::open_report_workspace,
+            workspace::remember_report_workspace,
             settings::restore_session,
             settings::open_notices,
             settings::cloud_upload_ignore_rules,

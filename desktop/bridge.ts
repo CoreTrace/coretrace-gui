@@ -138,6 +138,13 @@ export const desktop = {
       commit,
       ...(allowOtherHead ? { allowOtherHead } : {}),
     }),
+  openReportWorkspace: (orgId: string, jobId: string) =>
+    call<Workspace | null>("open_report_workspace", { orgId, jobId }),
+  rememberReportWorkspace: (
+    orgId: string,
+    jobId: string,
+    workspaceId: string,
+  ) => call<void>("remember_report_workspace", { orgId, jobId, workspaceId }),
   workspaceDiagnosticUploads: (workspaceId: string) =>
     call<{ id: string; org: string; startedAt: number }[]>(
       "workspace_diagnostic_uploads",
@@ -148,12 +155,14 @@ export const desktop = {
     runId: string,
     path: string,
     revision: string,
+    orgId?: string,
   ) =>
     call<boolean>("verify_diagnostic_file", {
       workspaceId,
       runId,
       path,
       revision,
+      ...(orgId ? { orgId } : {}),
     }),
   localHistory: (workspaceId: string) =>
     call<LocalRun[]>("local_history", { workspaceId }),

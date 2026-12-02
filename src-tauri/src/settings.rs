@@ -91,6 +91,8 @@ pub struct Settings {
     pub analyser_managed: Option<bool>,
     /// The folders that were open, in the order they were opened.
     pub workspaces: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    report_workspaces: HashMap<String, HashMap<String, ReportJobs>>,
     /// Recent local runs, by folder, newest first.
     pub local_runs: HashMap<String, Vec<LocalRun>>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -100,6 +102,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     retired_artifacts: Vec<String>,
 }
+
+type ReportJobs = HashMap<String, PathBuf>;
 
 fn folder_key(folder: &Path) -> String {
     folder.display().to_string()
@@ -496,6 +500,69 @@ pub fn remember_workspaces(app: &tauri::AppHandle, workspaces: Vec<PathBuf>) {
     });
 }
 
+pub(crate) fn report_workspace(
+    app: &tauri::AppHandle,
+    api: &str,
+    org_id: &str,
+    job_id: &str,
+) -> Result<Option<PathBuf>, String> {
+    Ok(read_session(app)?.report_workspace(api, org_id, job_id))
+}
+
+pub(crate) fn remember_report_workspace(
+    app: &tauri::AppHandle,
+    api: String,
+    org_id: String,
+    job_id: String,
+    folder: PathBuf,
+) -> Result<(), String> {
+    try_update(app, |_, settings| {
+        settings.link_report_workspace(api, org_id, job_id, folder);
+        Ok(Vec::new())
+    })
+}
+
+pub(crate) fn recover_report_workspace(
+    app: &tauri::AppHandle,
+    api: String,
+    org_id: String,
+    job_id: String,
+    folder: PathBuf,
+) -> Result<PathBuf, String> {
+    let mut selected = folder;
+    try_update(app, |_, settings| {
+        selected = settings
+            .report_jobs_mut(api, org_id)
+            .entry(job_id)
+            .or_insert_with(|| selected.clone())
+            .clone();
+        Ok(Vec::new())
+    })?;
+    Ok(selected)
+}
+
+impl Settings {
+    fn report_workspace(&self, api: &str, org_id: &str, job_id: &str) -> Option<PathBuf> {
+        self.report_workspaces
+            .get(api)?
+            .get(org_id)?
+            .get(job_id)
+            .cloned()
+    }
+
+    fn link_report_workspace(&mut self, api: String, org: String, job: String, folder: PathBuf) {
+        self.report_jobs_mut(api, org).insert(job, folder);
+    }
+
+    fn report_jobs_mut(&mut self, api: String, org: String) -> &mut ReportJobs {
+        self.report_workspaces
+            .entry(api)
+            .or_default()
+            .entry(org)
+            .or_default()
+    }
+}
+
 /// What the previous session left behind.
 #[derive(Serialize)]
 pub struct RestoredSession {
@@ -566,6 +633,33 @@ pub fn open_notices(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_folder_links_persist_independently_of_open_folders_and_are_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let mut settings = read_settings(&path).unwrap();
+        let project = PathBuf::from("project");
+        let other = PathBuf::from("other-project");
+        assert_eq!(settings.report_workspace("api", "org", "job"), None);
+        settings.link_report_workspace("api".into(), "org".into(), "job".into(), project.clone());
+        settings.link_report_workspace("api".into(), "other".into(), "job".into(), other.clone());
+        save_settings(&path, &settings).unwrap();
+
+        let restored = read_settings(&path).unwrap();
+        assert!(restored.workspaces.is_empty());
+        assert_eq!(
+            restored.report_workspace("api", "org", "job"),
+            Some(project)
+        );
+        assert_eq!(
+            restored.report_workspace("api", "other", "job"),
+            Some(other)
+        );
+        assert_eq!(restored.report_workspace("other-api", "org", "job"), None);
+        assert_eq!(restored.report_workspace("api", "org", "other-job"), None);
+    }
 
     #[test]
     fn upload_rules_default_to_empty_and_survive_session_updates() {

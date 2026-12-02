@@ -590,5 +590,11 @@
   "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "この解析ツールと構成では利用できるスタック設定がありません。",
   "{0} · Ligne non indiquée": "{0} · 行番号の指定なし",
   "Le dossier dépasse la limite d’envoi. Excluez des fichiers ou des dossiers dans Paramètres → Envoi de dossiers vers le cloud, puis réessayez.": "フォルダーがアップロード上限を超えています。設定の「クラウドへのフォルダーアップロード」でファイルやフォルダーを除外してから、もう一度お試しください。",
-  "Fichier : {0}": "ファイル：{0}"
+  "Fichier : {0}": "ファイル：{0}",
+  "Fichier identique à la version analysée": "解析したバージョンと同じファイルです",
+  "Copie locale actuelle · la ligne peut avoir changé": "現在のローカルコピー · 行が変更されている可能性があります",
+  "Associez le dossier de ce projet pour afficher le code.": "コードを表示するには、このプロジェクトのフォルダーを関連付けてください。",
+  "Associer le dossier ouvert « {0} »": "開いているフォルダー「{0}」を関連付ける",
+  "Choisir le dossier du projet": "プロジェクトのフォルダーを選択",
+  "Changer de dossier associé": "関連付けたフォルダーを変更"
 }

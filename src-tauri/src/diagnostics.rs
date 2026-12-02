@@ -15,6 +15,8 @@ pub struct Upload {
     pub id: String,
     pub org: String,
     pub started_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<String>,
 }
 
 pub fn directory(app: &tauri::AppHandle, folder: &Path) -> Option<PathBuf> {
@@ -100,16 +102,29 @@ pub fn remember_upload(directory: &Path, upload: &Upload, revisions: &Revisions)
     trim(&directory);
 }
 
+pub(crate) fn matches_upload(directory: &Path, api: &str, org: &str, id: &str) -> bool {
+    let path = directory
+        .join("uploads")
+        .join(format!("{}.upload", id_key(id)));
+    read_json::<Upload>(&path).is_some_and(|upload| {
+        upload.id == id
+            && upload.org == org
+            && crate::cloud::matches_upload_api(api, upload.api.as_deref())
+    })
+}
+
 #[tauri::command]
 pub async fn workspace_diagnostic_uploads(
     app: tauri::AppHandle,
     state: tauri::State<'_, WorkspaceState>,
+    cloud: tauri::State<'_, crate::cloud::Cloud>,
     workspace_id: String,
 ) -> Result<Vec<Upload>, String> {
     let folder = root(&state, &workspace_id)?;
     let Some(directory) = directory(&app, &folder) else {
         return Ok(Vec::new());
     };
+    let api = cloud.base_url().await;
     tokio::task::spawn_blocking(move || {
         std::fs::read_dir(directory.join("uploads"))
             .into_iter()
@@ -118,8 +133,9 @@ pub async fn workspace_diagnostic_uploads(
             .filter_map(|entry| {
                 let path = entry.path();
                 (path.extension()?.to_str()? == "upload")
-                    .then(|| read_json(&path))
+                    .then(|| read_json::<Upload>(&path))
                     .flatten()
+                    .filter(|upload| crate::cloud::matches_upload_api(&api, upload.api.as_deref()))
             })
             .collect()
     })
@@ -135,14 +151,32 @@ pub async fn verify_diagnostic_file(
     run_id: String,
     path: String,
     revision: String,
+    org_id: Option<String>,
 ) -> Result<bool, String> {
     let folder = root(&state, &workspace_id)?;
     let Some(directory) = directory(&app, &folder) else {
         return Ok(false);
     };
-    tokio::task::spawn_blocking(move || verify(&folder, &directory, &run_id, &path, &revision))
-        .await
-        .map_err(|e| e.to_string())?
+    let scope = match org_id {
+        Some(org) => Some((app.state::<crate::cloud::Cloud>().base_url().await, org)),
+        None => None,
+    };
+    tokio::task::spawn_blocking(move || {
+        if let Some((api, org)) = scope {
+            if !matches_upload(&directory, &api, &org, &run_id) {
+                return Ok(false);
+            }
+            return verify_revision(
+                &folder,
+                &path,
+                &revision,
+                upload_revisions(&directory, &run_id),
+            );
+        }
+        verify(&folder, &directory, &run_id, &path, &revision)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn verify(
@@ -152,20 +186,31 @@ fn verify(
     path: &str,
     revision: &str,
 ) -> Result<bool, String> {
+    let local = uuid::Uuid::parse_str(run_id)
+        .ok()
+        .and_then(|id| read_json::<Revisions>(&directory.join("local").join(format!("{id}.json"))));
+    let revisions = local.or_else(|| upload_revisions(directory, run_id));
+    verify_revision(folder, path, revision, revisions)
+}
+
+fn upload_revisions(directory: &Path, run_id: &str) -> Option<Revisions> {
+    read_json(
+        &directory
+            .join("uploads")
+            .join(format!("{}.json", id_key(run_id))),
+    )
+}
+
+fn verify_revision(
+    folder: &Path,
+    path: &str,
+    revision: &str,
+    revisions: Option<Revisions>,
+) -> Result<bool, String> {
     let file = resolve(folder, path)?;
     let Some(path) = relative_path(folder, &file) else {
         return Ok(false);
     };
-    let local = uuid::Uuid::parse_str(run_id)
-        .ok()
-        .and_then(|id| read_json::<Revisions>(&directory.join("local").join(format!("{id}.json"))));
-    let revisions = local.or_else(|| {
-        read_json::<Revisions>(
-            &directory
-                .join("uploads")
-                .join(format!("{}.json", id_key(run_id))),
-        )
-    });
     Ok(revisions
         .and_then(|revisions| revisions.get(&path).cloned())
         .is_some_and(|fingerprint| {
@@ -176,6 +221,29 @@ fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_upload_recovery_requires_exact_org_job_and_api_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut upload = Upload {
+            id: "job".into(),
+            org: "org".into(),
+            started_at: 1,
+            api: None,
+        };
+        let primary = "https://api.coretrace.fr/v1";
+        let alternative = "http://localhost:1234/v1";
+        remember_upload(dir.path(), &upload, &Revisions::new());
+        assert!(matches_upload(dir.path(), primary, "org", "job"));
+        assert!(!matches_upload(dir.path(), primary, "other", "job"));
+        assert!(!matches_upload(dir.path(), primary, "org", "other"));
+        assert!(!matches_upload(dir.path(), alternative, "org", "job"));
+
+        upload.api = Some(alternative.into());
+        remember_upload(dir.path(), &upload, &Revisions::new());
+        assert!(matches_upload(dir.path(), alternative, "org", "job"));
+        assert!(!matches_upload(dir.path(), primary, "org", "job"));
+    }
 
     #[test]
     fn verifies_only_the_recorded_project_run_and_current_document() {
@@ -191,6 +259,7 @@ mod tests {
             id: "upload-job".into(),
             org: "alpha".into(),
             started_at: 1,
+            api: Some("https://api.coretrace.fr/v1".into()),
         };
         let revisions = Revisions::from([(path.into(), revision.clone())]);
         remember_upload(directory, &upload, &revisions);

@@ -104,6 +104,7 @@ const ROLE: Record<string, string> = {
 };
 const ACCESS: Record<string, string> = {
   active: "Actif",
+  enabled: "Actif",
   invited: "Invité",
   pending: "En attente",
   suspended: "Suspendu",

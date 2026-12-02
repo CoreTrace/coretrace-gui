@@ -30,6 +30,7 @@ export interface SourceExcerpt {
   firstLine: number;
   lines: string[];
   revision?: string;
+  matchesAnalysis?: boolean;
 }
 
 export interface Document {
@@ -133,7 +134,13 @@ export type CloudReport =
   | { kind: "unreadable"; reason: string };
 
 export type FindingSource =
-  | { kind: "workspace"; workspace: Workspace; historical?: boolean }
+  | { kind: "upload"; orgId: string; jobId: string }
+  | {
+      kind: "workspace";
+      workspace: Workspace;
+      historical?: boolean;
+      runId?: string;
+    }
   | { kind: "revision"; repository: string; host: string; commit: string }
   | { kind: "unknown" };
 

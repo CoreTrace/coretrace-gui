@@ -590,5 +590,11 @@
   "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "This analyser and configuration expose no compatible stack settings.",
   "{0} · Ligne non indiquée": "{0} · No line reported",
   "Le dossier dépasse la limite d’envoi. Excluez des fichiers ou des dossiers dans Paramètres → Envoi de dossiers vers le cloud, puis réessayez.": "This folder exceeds the upload limit. Exclude files or folders in Settings → Cloud folder uploads and try again.",
-  "Fichier : {0}": "File: {0}"
+  "Fichier : {0}": "File: {0}",
+  "Fichier identique à la version analysée": "File matches the analyzed version",
+  "Copie locale actuelle · la ligne peut avoir changé": "Current local copy · the line may have changed",
+  "Associez le dossier de ce projet pour afficher le code.": "Link this project’s folder to view the code.",
+  "Associer le dossier ouvert « {0} »": "Link open folder “{0}”",
+  "Choisir le dossier du projet": "Choose project folder",
+  "Changer de dossier associé": "Change linked folder"
 }

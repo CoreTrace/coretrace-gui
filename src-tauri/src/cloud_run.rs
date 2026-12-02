@@ -2,7 +2,7 @@ use crate::cloud::Cloud;
 use crate::diagnostics::{self, Upload};
 use crate::pack::{pack, Packed};
 use crate::upload_ignore::UploadIgnore;
-use crate::workspace::{root, WorkspaceState};
+use crate::workspace::{linked_root, root, WorkspaceState};
 use chrono::{DateTime, Utc};
 use futures_util::stream;
 use reqwest::Method;
@@ -368,7 +368,7 @@ pub(crate) async fn upload(
 #[derive(Default)]
 pub(crate) struct UploadOptions {
     ignore: UploadIgnore,
-    diagnostics_directory: Option<PathBuf>,
+    app: Option<tauri::AppHandle>,
 }
 
 /// Packs the workspace, uploads it, and creates the job. Stops at the quote:
@@ -419,10 +419,7 @@ async fn run_until_quote(
         return Err("La configuration doit nommer une sélection explicite d’outils.".into());
     }
     state.set(Phase::Packing { files: 0, bytes: 0 });
-    let UploadOptions {
-        ignore,
-        diagnostics_directory,
-    } = options;
+    let UploadOptions { ignore, app } = options;
     let started_at = crate::settings::now_unix();
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let pack_root = root.clone();
@@ -485,15 +482,24 @@ async fn run_until_quote(
         .ok_or("The platform created no job")?
         .to_owned();
 
-    if let Some(directory) = diagnostics_directory {
+    if let Some(app) = app {
+        let api = cloud.base_url().await;
         let upload = Upload {
             id: id.clone(),
             org: org.to_owned(),
             started_at,
+            api: Some(api.clone()),
         };
         let revisions = packed.revisions;
         let _ = tokio::task::spawn_blocking(move || {
-            diagnostics::remember_upload(&directory, &upload, &revisions);
+            if let Some(directory) = diagnostics::directory(&app, &root) {
+                diagnostics::remember_upload(&directory, &upload, &revisions);
+            }
+            if let Err(reason) =
+                crate::settings::remember_report_workspace(&app, api, upload.org, upload.id, root)
+            {
+                eprintln!("Local report folder: {reason}");
+            }
         })
         .await;
     }
@@ -780,12 +786,13 @@ pub async fn cloud_run_start(
     tools: Vec<String>,
     config: Option<ToolConfig>,
 ) -> Result<(), String> {
-    let folder = root(&app.state::<WorkspaceState>(), &workspace_id)?;
+    let folder = linked_root(root(&app.state::<WorkspaceState>(), &workspace_id)?)
+        .ok_or("The selected folder is no longer available")?;
     let ignore = UploadIgnore::parse(&crate::settings::cloud_upload_ignore_rules(app.clone())?)?;
     let running = run.begin()?;
     let options = UploadOptions {
         ignore,
-        diagnostics_directory: diagnostics::directory(&app, &folder),
+        app: Some(app),
     };
     let outcome = start(&run, &cloud, folder, &org, tools, config, options).await;
     drop(running);

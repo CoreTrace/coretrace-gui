@@ -49,7 +49,10 @@ it("reads the organisation's usage off the limits the platform sent", () => {
   render(
     <Dashboard
       cloud={cloud({
-        me: { principal: { kind: "user", name: "Ada" }, orgs: [] } as never,
+        me: {
+          principal: { kind: "user", name: "Ada" },
+          orgs: [{ slug: "alpha", role: "owner", access_state: "enabled" }],
+        } as never,
         org: "alpha",
         limits: {
           plan: "Team",
@@ -67,6 +70,7 @@ it("reads the organisation's usage off the limits the platform sent", () => {
   expect(screen.getByText("4 000")).toBeDefined(); // remaining CTU
   expect(screen.getByText("sur 10 000 CTU pour cette période")).toBeDefined();
   expect(screen.getByText("Team")).toBeDefined();
+  expect(screen.getByText("Propriétaire · Actif")).toBeDefined();
 });
 
 it("shows placeholders rather than a stale or invented figure while limits have not loaded", () => {

@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { desktop, errorMessage } from "../bridge";
 import { useConfirm } from "../components/Dialog";
-import { billed, date, duration, number, outcome, terminal } from "../model";
+import { billed, date, duration, number, terminal } from "../model";
 import type { CloudModel } from "../useCloud";
 import type { CloudRunModel } from "../useCloudRun";
 import type {
@@ -30,7 +30,7 @@ import type {
 } from "../types";
 import { CloudResourceNotice, JobHistory } from "./Dashboard";
 import { HistoryRows } from "./HistoryRows";
-import { LocalOutcomeBadge } from "./RunOutcome";
+import { JobOutcomeBadge, LocalOutcomeBadge } from "./RunOutcome";
 import { ReportCache } from "../reportCache";
 import { ReportParser } from "../reportParser";
 import { ReportDialog } from "./ReportDialog";
@@ -88,6 +88,13 @@ type FindingPreview = (
   line: number,
   source: FindingSource,
 ) => Promise<SourceExcerpt>;
+type LinkUpload = (
+  path: string,
+  line: number,
+  source: Extract<FindingSource, { kind: "upload" }>,
+  useActive: boolean,
+) => Promise<SourceExcerpt | null>;
+
 type FindingsView = {
   search: string;
   severity: string;
@@ -122,6 +129,8 @@ export function Findings({
   findings,
   open,
   preview,
+  linkFolder,
+  workspaceName,
   loading = false,
   view,
   restoreFocus = 0,
@@ -130,6 +139,12 @@ export function Findings({
   findings: Finding[];
   open: (path: string, line: number) => void;
   preview?: (path: string, line: number) => Promise<SourceExcerpt>;
+  linkFolder?: (
+    path: string,
+    line: number,
+    useActive: boolean,
+  ) => Promise<SourceExcerpt | null>;
+  workspaceName?: string;
   /** Reports are fetched per run; placeholders stand in until they arrive. */
   loading?: boolean;
   view?: FindingsView;
@@ -140,7 +155,7 @@ export function Findings({
     view
       ? {
           ...view,
-          preview: view.preview?.kind === "loading" ? undefined : view.preview,
+          preview: undefined,
         }
       : defaultView(),
   );
@@ -148,9 +163,11 @@ export function Findings({
   const filterRef = useRef(filters);
   filterRef.current = filters;
   const previewRequest = useRef(0);
+  const restorePreview = useRef(view?.selected);
   useEffect(
     () => () => {
       previewRequest.current++;
+      restorePreview.current = filterRef.current.selected;
     },
     [],
   );
@@ -201,6 +218,36 @@ export function Findings({
           });
       },
     );
+  };
+  // A file can change in the editor while the report is off screen.
+  useEffect(() => {
+    const key = restorePreview.current;
+    if (!key || !preview) return;
+    if (key !== selected) {
+      restorePreview.current = undefined;
+      return;
+    }
+    const finding = findings.find((item) => findingKey(item) === key);
+    if (finding) {
+      restorePreview.current = undefined;
+      inspect(finding, key);
+    }
+  }, [findings, selected, preview]);
+  const associate = async (finding: Finding, useActive: boolean) => {
+    if (!linkFolder || !finding.line) return;
+    const request = ++previewRequest.current;
+    const previous = filterRef.current.preview;
+    update({ preview: { kind: "loading" } });
+    try {
+      const excerpt = await linkFolder(finding.path, finding.line, useActive);
+      if (request === previewRequest.current)
+        update({ preview: excerpt ? { kind: "ready", excerpt } : previous });
+    } catch (error) {
+      if (request === previewRequest.current)
+        update({
+          preview: { kind: "unavailable", reason: errorMessage(error) },
+        });
+    }
   };
   const query = search.trim().toLowerCase();
   const { groups, matchCount } = useMemo(() => {
@@ -458,7 +505,7 @@ export function Findings({
                         <p role="status">{msg("Vérification de la source…")}</p>
                       ) : filters.preview.kind === "unavailable" ? (
                         <p role="status">
-                          {msg("Extrait indisponible. ")}
+                          {!linkFolder && msg("Extrait indisponible. ")}
                           {filters.preview.reason}
                         </p>
                       ) : (
@@ -471,7 +518,15 @@ export function Findings({
                                     "Commit {0}",
                                     excerpt.revision.slice(0, 12),
                                   )
-                                : msg("Fichier actuel du projet")}
+                                : excerpt.matchesAnalysis === true
+                                  ? msg(
+                                      "Fichier identique à la version analysée",
+                                    )
+                                  : excerpt.matchesAnalysis === false
+                                    ? msg(
+                                        "Copie locale actuelle · la ligne peut avoir changé",
+                                      )
+                                    : msg("Fichier actuel du projet")}
                             </p>
                             <pre
                               aria-label={msg(
@@ -511,12 +566,37 @@ export function Findings({
                         )
                       )}
                       {filters.preview.kind !== "loading" && (
-                        <button
-                          className="text-button"
-                          onClick={() => f.line && open(f.path, f.line)}
-                        >
-                          {msg("Ouvrir dans l’éditeur")}
-                        </button>
+                        <div className="inline">
+                          {(!linkFolder ||
+                            filters.preview.kind === "ready") && (
+                            <button
+                              className="text-button"
+                              onClick={() => f.line && open(f.path, f.line)}
+                            >
+                              {msg("Ouvrir dans l’éditeur")}
+                            </button>
+                          )}
+                          {linkFolder &&
+                            filters.preview.kind === "unavailable" &&
+                            workspaceName && (
+                              <button onClick={() => void associate(f, true)}>
+                                {msg(
+                                  "Associer le dossier ouvert « {0} »",
+                                  workspaceName,
+                                )}
+                              </button>
+                            )}
+                          {linkFolder && (
+                            <button
+                              className="text-button"
+                              onClick={() => void associate(f, false)}
+                            >
+                              {filters.preview.kind === "ready"
+                                ? msg("Changer de dossier associé")
+                                : msg("Choisir le dossier du projet")}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </section>
                   )}
@@ -540,7 +620,8 @@ export function Findings({
 function JobDetail({
   initial,
   cache,
-  uploadedSource,
+  linkUpload,
+  workspaceName,
   view,
   restoreFocus,
   restorePosition,
@@ -553,7 +634,8 @@ function JobDetail({
 }: {
   initial: Job;
   cache: ReportCache;
-  uploadedSource?: Workspace;
+  linkUpload?: LinkUpload;
+  workspaceName?: string;
   view: FindingsView;
   restoreFocus: number;
   restorePosition?: () => void;
@@ -681,9 +763,9 @@ function JobDetail({
           host: job.source.provider_host,
           commit: job.source.commit_sha,
         }
-      : uploadedSource
-        ? { kind: "workspace", workspace: uploadedSource }
-        : { kind: "unknown" };
+      : job.source?.kind === "scm"
+        ? { kind: "unknown" }
+        : { kind: "upload", orgId: cloud.org, jobId: job.id };
   const repository = cloud.repositories.find(
     (r) => r.full_name === job.source?.repo_full_name,
   );
@@ -725,9 +807,7 @@ function JobDetail({
               .join(" · ")}
           </p>
         </div>
-        <span className={`badge ${job.conclusion ?? job.status}`}>
-          {outcome(job)}
-        </span>
+        <JobOutcomeBadge job={job} />
       </div>
       <div className="analysis-summary">
         <span>
@@ -803,6 +883,13 @@ function JobDetail({
           preview={
             preview ? (path, line) => preview(path, line, source) : undefined
           }
+          linkFolder={
+            source.kind === "upload" && linkUpload
+              ? (path, line, useActive) =>
+                  linkUpload(path, line, source, useActive)
+              : undefined
+          }
+          workspaceName={workspaceName}
           loading={pendingReports}
           view={view}
           restoreFocus={restoreFocus}
@@ -869,7 +956,7 @@ export function Analyses({
   notify,
   openFinding,
   previewFinding,
-  uploadedSource,
+  linkUpload,
   visible = true,
   restoreFocus = 0,
   restorePosition,
@@ -905,7 +992,7 @@ export function Analyses({
   notify: (message: string) => void;
   openFinding: (path: string, line: number, source: FindingSource) => void;
   previewFinding?: FindingPreview;
-  uploadedSource?: Workspace;
+  linkUpload?: LinkUpload;
   visible?: boolean;
   restoreFocus?: number;
   restorePosition?: () => void;
@@ -1034,6 +1121,7 @@ export function Analyses({
         kind: "workspace",
         workspace: localWorkspace,
         historical: !!local?.historical,
+        runId: local?.runId,
       }
     : { kind: "unknown" };
   const loadingHistoryReport =
@@ -1117,7 +1205,8 @@ export function Analyses({
           view={viewFor(`${reportScope}/${selected.id}`)}
           restoreFocus={restoreFocus}
           restorePosition={restorePosition}
-          uploadedSource={uploadedSource}
+          linkUpload={linkUpload}
+          workspaceName={workspaceName}
           cloud={cloud}
           close={() => select(null)}
           notify={notify}

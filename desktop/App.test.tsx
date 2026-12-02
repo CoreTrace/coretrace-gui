@@ -156,6 +156,10 @@ vi.mock("./bridge", () => ({
     cancelLocal: vi.fn(),
     workspaceRepositoryOrigin: vi.fn(),
     workspaceDiagnosticUploads: vi.fn(),
+    report: vi.fn(),
+    openReportWorkspace: vi.fn(),
+    rememberReportWorkspace: vi.fn(),
+    verifyDiagnosticFile: vi.fn(),
     localHistory: vi.fn(),
     read: vi.fn(),
     analyserStatus: vi.fn(),
@@ -629,6 +633,106 @@ it("resets the shared scroll and focuses a cloud report opened from Home", async
   expect(document.activeElement).toBe(
     screen.getByRole("heading", { name: "Rapport cloud" }),
   );
+});
+
+it("links a legacy upload to the chosen folder and resolves the source on the next launch", async () => {
+  renderRealAnalyses = true;
+  vi.mocked(desktop.restoreSession).mockResolvedValue({
+    workspaces: [workspaceA],
+    analyser: null,
+  });
+  vi.mocked(desktop.status).mockResolvedValue({
+    signedIn: true,
+    baseUrl: "https://api.coretrace.fr/v1",
+  });
+  vi.mocked(desktop.readCloud).mockImplementation(async (resource) => {
+    if (resource === "me")
+      return {
+        user_id: "reader",
+        principal: { kind: "user" },
+        orgs: [{ id: "org", slug: "alpha-cloud" }],
+      };
+    return resource === "job"
+      ? { ...cloudReport, runs: [{ id: "tool-run", tool: "ctrace" }] }
+      : [];
+  });
+  vi.mocked(desktop.report).mockResolvedValue({
+    kind: "available",
+    text: JSON.stringify({
+      findings: [
+        { message: "inspect variable", location: { path: "src.c", line: 2 } },
+      ],
+    }),
+  });
+  vi.mocked(desktop.read).mockResolvedValue({
+    content: "int a;\nint b;",
+    revision: "sha",
+  });
+  vi.mocked(desktop.openReportWorkspace).mockResolvedValue(null);
+  vi.mocked(desktop.verifyDiagnosticFile).mockResolvedValue(false);
+  vi.mocked(desktop.rememberReportWorkspace).mockResolvedValue(undefined);
+  const user = userEvent.setup();
+  async function openLocation() {
+    const app = render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>,
+    );
+    await screen.findByText("alpha-cloud", { selector: "option" });
+    await user.click(
+      screen.getByRole("button", { name: "Ouvrir le rapport cloud" }),
+    );
+    await user.click(await screen.findByRole("button", { name: "src.c:2" }));
+    return app;
+  }
+  const first = await openLocation();
+  const link = await screen.findByRole("button", {
+    name: "Associer le dossier ouvert « alpha »",
+  });
+  expect(desktop.read).not.toHaveBeenCalled();
+  vi.mocked(desktop.chooseWorkspace).mockResolvedValueOnce(null);
+  await user.click(
+    screen.getByRole("button", { name: "Choisir le dossier du projet" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: link.textContent! }),
+  ).toBeDefined();
+  await user.click(
+    screen.getByRole("button", {
+      name: "Associer le dossier ouvert « alpha »",
+    }),
+  );
+  expect(await screen.findByText(/Copie locale actuelle/)).toBeDefined();
+  expect(
+    screen.getByLabelText("Ligne 2 signalée").parentElement?.textContent,
+  ).toBe("2int b;");
+  expect(desktop.rememberReportWorkspace).toHaveBeenCalledWith(
+    "alpha-cloud",
+    "job-report",
+    "w1",
+  );
+  first.unmount();
+  vi.mocked(desktop.restoreSession).mockResolvedValue({
+    workspaces: [workspaceB],
+    analyser: null,
+  });
+  vi.mocked(desktop.openReportWorkspace).mockResolvedValue(workspaceA);
+  vi.mocked(desktop.verifyDiagnosticFile).mockResolvedValue(true);
+  await openLocation();
+  expect(
+    await screen.findByText(/Fichier identique à la version analysée/),
+  ).toBeDefined();
+  expect(desktop.verifyDiagnosticFile).toHaveBeenLastCalledWith(
+    "w1",
+    "job-report",
+    "src.c",
+    "sha",
+    "alpha-cloud",
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir dans l’éditeur" }),
+  );
+  await waitFor(() => expect(editorOpen).toHaveBeenCalledWith("src.c", 2));
 });
 
 it("shows a cloud stop control on its card and moves it to the footer in report details", async () => {

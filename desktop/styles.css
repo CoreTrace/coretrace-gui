@@ -522,6 +522,7 @@ small,
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  justify-content: flex-start;
   text-align: left;
   padding: 21px 19px 20px;
   border: 1px solid var(--line-strong);
@@ -537,6 +538,7 @@ small,
 .action-icon {
   width: 40px;
   height: 40px;
+  flex-shrink: 0;
   display: grid;
   place-items: center;
   border-radius: 8px;
@@ -568,6 +570,9 @@ small,
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
+}
+.metrics + .action-grid {
+  margin-top: 24px;
 }
 .metrics article {
   padding: 22px 20px;
@@ -1403,17 +1408,27 @@ dialog label {
     grid-template-columns: 1fr;
   }
   .action-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-content: center;
+    gap: 6px 14px;
     min-height: 120px;
-    padding-left: 75px;
-    justify-content: center;
+    padding: 18px;
   }
   .action-icon {
-    position: absolute;
-    left: 18px;
-    top: 25px;
+    grid-area: 1 / 1 / 3;
+    margin-bottom: 0;
+  }
+  .action-card strong {
+    grid-area: 1 / 2;
+  }
+  .action-card > span:not(.action-icon) {
+    grid-area: 2 / 2;
+    max-width: none;
   }
   .action-card > svg:last-child {
-    top: 30px;
+    grid-area: 1 / 3;
+    position: static;
   }
   .metrics {
     grid-template-columns: 1fr;

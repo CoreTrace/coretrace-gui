@@ -147,6 +147,7 @@ it("uses the historical report's workspace while a different workspace is runnin
     kind: "workspace",
     workspace,
     historical: true,
+    runId: "past",
   });
 });
 it("shows incomplete execution even when ctrace exits successfully", () => {
