@@ -1,7 +1,14 @@
 import { msg } from "./i18n";
 import { useLanguage } from "./useLanguage";
 import { QuoteDecision } from "./components/QuoteDecision";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   Activity,
   ArrowLeft,
@@ -23,8 +30,10 @@ import {
 import { desktop, errorMessage, native, type AnalyserStatus } from "./bridge";
 import { invalidateCoverage } from "./components/ToolCoverage";
 import { DesktopUpdate } from "./components/DesktopUpdate";
+import { describeLocalRun } from "./localRunStatus";
 import { Dialog, useConfirm } from "./components/Dialog";
 import { describeToolIssue, prepareCoverage } from "./components/ToolCoverage";
+import { workspaceLabel } from "./pathLabels";
 import { isLocalSource } from "./launch";
 import {
   AnalysisLaunch,
@@ -41,6 +50,7 @@ import type { EditorHandle } from "./features/WorkspaceEditor";
 import { useCloud } from "./useCloud";
 import { workspaceRelativePath } from "./model";
 import type {
+  CloudPhase,
   Job,
   LocalFolderProgress,
   LocalResult,
@@ -96,6 +106,26 @@ function restoreEditorSession(): EditorSession {
     // The disk session can still restore the folders.
   }
   return { active: "", tabs: {} };
+}
+
+function announceCloudRun(
+  phase: CloudPhase,
+  onCard: boolean,
+  finishedToast: boolean,
+) {
+  if (running(phase)) return describe(phase);
+  if (phase.phase === "quoted") return msg("Devis disponible");
+  if (onCard) return null; // Terminal states have live text on the run card.
+  switch (phase.phase) {
+    case "done":
+      return finishedToast ? null : msg("Analyse terminée");
+    case "failed":
+      return msg("Échec de l’analyse");
+    case "expired":
+      return msg("Devis expiré");
+    default:
+      return describe(phase);
+  }
 }
 
 export default function App() {
@@ -285,7 +315,11 @@ export default function App() {
     if (native && !restoring && analyser)
       void prepareCoverage(analyser).catch(() => {});
   }, [analyser, restoring]);
-  const [local, setLocal] = useState<LocalResult | null>(null);
+  const [localReport, setLocal] = useState<{
+    result: LocalResult;
+    workspace: Workspace;
+  } | null>(null);
+  const local = localReport?.result ?? null;
   const [localRunning, setLocalRunning] = useState(false);
   const [localProgress, setLocalProgress] =
     useState<LocalFolderProgress | null>(null);
@@ -658,7 +692,9 @@ export default function App() {
           : path
             ? await desktop.analyseLocal(target.id, path)
             : await desktop.analyseLocalFolder(target.id);
-        if (activeWorkspace.current === target.id) setLocal(result);
+        if (activeWorkspace.current === target.id) {
+          setLocal({ result, workspace: target });
+        }
       } catch (e) {
         setLocalActivity({ workspace: target, path, error: errorMessage(e) });
       } finally {
@@ -679,7 +715,8 @@ export default function App() {
     const current = () =>
       activeWorkspace.current === target.id &&
       historyRequest.current === request;
-    setLocalActivity({ workspace: target, path: run.label });
+    if (!localRunning) setLocalActivity(null);
+    enterReport("local");
     const result = {
       runId: run.id,
       exitCode: run.exitCode,
@@ -692,24 +729,29 @@ export default function App() {
       historical: run,
       artifactsAvailable: run.artifactsAvailable,
     };
-    setLocal(result);
+    setLocal({ result, workspace: target });
     if (!run.reportAvailable) return;
     try {
       const report = await desktop.localHistoryReport(target.id, run.id);
       if (current())
-        setLocal(
-          report === null
-            ? {
-                ...result,
-                historyReportError: msg(
-                  "L’aperçu n’est plus conservé dans l’historique.",
-                ),
-              }
-            : { ...result, report },
-        );
+        setLocal({
+          workspace: target,
+          result:
+            report === null
+              ? {
+                  ...result,
+                  historyReportError: msg(
+                    "L’aperçu n’est plus conservé dans l’historique.",
+                  ),
+                }
+              : { ...result, report },
+        });
     } catch (e) {
       if (current())
-        setLocal({ ...result, historyReportError: errorMessage(e) });
+        setLocal({
+          workspace: target,
+          result: { ...result, historyReportError: errorMessage(e) },
+        });
     }
   };
   const chooseLocalAnalyser = async () => {
@@ -744,11 +786,34 @@ export default function App() {
   };
   const reportScroll = useRef(0);
   const mainContent = useRef<HTMLElement>(null);
+  const [reportEntry, setReportEntry] = useState<{ kind: "cloud" | "local" }>();
   const [findingReturn, setFindingReturn] = useState<{
     report: string;
     line: number;
   } | null>(null);
   const [restoreFindingFocus, setRestoreFindingFocus] = useState(0);
+  const findingReturnSerial = useRef(0);
+  const enterReport = (kind: "cloud" | "local") => {
+    setFindingReturn(null);
+    setRestoreFindingFocus(0);
+    setReportEntry({ kind });
+  };
+  useLayoutEffect(() => {
+    if (page !== "analyses" || !reportEntry) return;
+    const main = mainContent.current;
+    const title = main?.querySelector<HTMLElement>(
+      `[data-report-title="${reportEntry.kind}"]`,
+    );
+    if (!main || !title) return;
+    main.scrollTop =
+      reportEntry.kind === "cloud"
+        ? 0
+        : main.scrollTop +
+          title.getBoundingClientRect().top -
+          main.getBoundingClientRect().top;
+    title.focus({ preventScroll: true });
+    setReportEntry(undefined);
+  }, [page, reportEntry]);
   const findRequest = useRef(0);
   const readFindingSource = async (
     path: string,
@@ -907,8 +972,8 @@ export default function App() {
         report:
           selectedJob?.source?.repo_full_name ??
           selectedJob?.label ??
-          (localActivity?.workspace.name
-            ? msg("Analyse locale · {0}", localActivity.workspace.name)
+          (localReport?.workspace.name
+            ? msg("Analyse locale · {0}", localReport.workspace.name)
             : msg("Rapport d’analyse")),
         line,
       });
@@ -925,12 +990,13 @@ export default function App() {
   };
   const returnToReport = () => {
     setFindingReturn(null);
-    setRestoreFindingFocus((value) => value + 1);
+    setRestoreFindingFocus(++findingReturnSerial.current);
     setPage("analyses");
     requestAnimationFrame(restoreReportPosition);
   };
   const selectJob = (job: Job | null) => {
     if (activeCloudScope.current !== cloudScope) return;
+    if (job) enterReport("cloud");
     setSelectedJob(job);
     setPage("analyses");
   };
@@ -950,6 +1016,23 @@ export default function App() {
   const sidebarToggleLabel = collapsed
     ? msg("Déployer le menu")
     : msg("Réduire le menu");
+  const analysisOverview = page === "analyses" && !selectedJob;
+  const localRunOnCard = analysisOverview && !!localActivity;
+  const cloudRunOnCard =
+    analysisOverview && !!visibleCloudTarget && !!cloud.org;
+  const localRunInFooter = localRunning && !localRunOnCard;
+  const cloudRunInFooter = running(cloudRun.phase) && !cloudRunOnCard;
+  const showQuoteToast = !!quote && !cloudRunOnCard;
+  const showFinishedToast =
+    !!finishedJob && !!visibleCloudTarget && !analysisOverview;
+  const localRunAnnouncement = localRunning
+    ? describeLocalRun(localProgress)
+    : "";
+  const cloudRunAnnouncement = announceCloudRun(
+    cloudRun.phase,
+    cloudRunOnCard,
+    showFinishedToast,
+  );
   return (
     <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
       <aside className="sidebar">
@@ -1061,11 +1144,7 @@ export default function App() {
                   >
                     {workspaces.map((w) => (
                       <option key={w.id} value={w.id}>
-                        {workspaces.some(
-                          (other) => other.id !== w.id && other.name === w.name,
-                        )
-                          ? w.path
-                          : w.name}
+                        {workspaceLabel(w, workspaces)}
                       </option>
                     ))}
                   </select>
@@ -1224,10 +1303,12 @@ export default function App() {
                   : undefined
               }
               local={local}
+              localWorkspace={localReport?.workspace}
               localRunning={localRunning}
+              localProgress={localProgress}
               launchBusy={analysisBusy}
               activity={
-                local || localActivity?.workspace.id === workspace?.id
+                localRunning || localActivity?.workspace.id === workspace?.id
                   ? localActivity
                   : null
               }
@@ -1245,7 +1326,7 @@ export default function App() {
               workspaceName={workspace?.name}
               cloudRun={cloudRun}
               localHistory={localHistory}
-              workspaceId={local ? localActivity?.workspace.id : workspace?.id}
+              workspaceId={localReport?.workspace.id ?? workspace?.id}
               reportedRuns={reportedRuns}
               markReported={(id) =>
                 setReportedNow((old) => new Set([...old, id]))
@@ -1391,36 +1472,20 @@ export default function App() {
             )}
           </div>
         </main>
-        {/* The status bar is the one place a run reports itself. From any
-            page, a glance at the bottom edge says what is happening, for how
-            long, and how to stop it. */}
+        {/* Keep run controls available when their cards are out of view. */}
         <footer className="app-status">
+          {/* Keep announcements mounted while the visible controls move. */}
           <span className="sr-only" role="status">
-            {localRunning
-              ? msg("Analyse locale en cours")
-              : busy ||
-                {
-                  stop_requested: msg("Arrêt du travail demandé"),
-                  rejected: msg("Refus de la plateforme"),
-                  detached: msg("Suivi du travail interrompu"),
-                  packing: msg("Préparation de l’archive"),
-                  uploading: msg("Envoi des fichiers"),
-                  verifying: msg("Vérification des fichiers"),
-                  quoting: msg("Calcul du devis"),
-                  running: msg("Analyse cloud en cours"),
-                  done: msg("Analyse terminée"),
-                  cancelled: msg("Analyse annulée"),
-                  failed: msg("Échec de l’analyse"),
-                  idle: "",
-                  quoted: msg("Devis disponible"),
-                  expired: msg("Devis expiré"),
-                }[cloudRun.phase.phase]}
+            {localRunAnnouncement}
+          </span>
+          <span className="sr-only" role="status">
+            {cloudRunAnnouncement}
           </span>
           <span className="grow">
-            {running(cloudRun.phase) ? (
-              <>
+            {cloudRunInFooter && (
+              <span className="footer-run">
                 <LoaderCircle className="spin" size={13} />
-                {describe(cloudRun.phase)}
+                <span>{describe(cloudRun.phase)}</span>
                 {cloudPhase !== "stop_requested" && (
                   <button
                     className="text-button"
@@ -1429,23 +1494,12 @@ export default function App() {
                     {msg("Annuler")}
                   </button>
                 )}
-              </>
-            ) : localRunning ? (
-              <>
+              </span>
+            )}
+            {localRunInFooter && (
+              <span className="footer-run">
                 <LoaderCircle className="spin" size={13} />
-                {localProgress?.discovering
-                  ? msg("Découverte des sources")
-                  : msg("Analyse locale en cours")}{" "}
-                {localProgress && (
-                  <>
-                    {" · "}
-                    {localProgress.counts.discovered}
-                    {msg(" découverts ·")} {localProgress.counts.completed}
-                    {msg(" terminés ·")} {localProgress.counts.skipped}
-                    {msg(" ignorés ·")} {localProgress.counts.failed}
-                    {msg(" en échec")}
-                  </>
-                )}
+                <span>{localRunAnnouncement}</span>
                 <button
                   className="text-button"
                   onClick={() =>
@@ -1456,33 +1510,38 @@ export default function App() {
                 >
                   {msg("Arrêter")}
                 </button>
-              </>
-            ) : busy ? (
-              <>
-                <LoaderCircle className="spin" size={13} />
-                {busy}
-              </>
-            ) : cloudPhase === "cancelled" ||
-              cloudPhase === "rejected" ||
-              cloudPhase === "detached" ? (
-              <>
-                {describe(cloudRun.phase)}
-                {cloudRun.phase.phase === "detached" && visibleCloudTarget && (
-                  <button
-                    className="text-button"
-                    onClick={() => {
-                      if (cloudRun.phase.phase === "detached") {
-                        void openCloudResult(cloudRun.phase.job);
-                      }
-                    }}
-                  >
-                    {msg("Voir le statut")}
-                  </button>
-                )}
-              </>
-            ) : !native ? (
-              msg("Aperçu de l’interface")
-            ) : null}
+              </span>
+            )}
+            {!cloudRunInFooter &&
+              !localRunInFooter &&
+              (busy ? (
+                <>
+                  <LoaderCircle className="spin" size={13} />
+                  <span role="status">{busy}</span>
+                </>
+              ) : !cloudRunOnCard &&
+                (cloudPhase === "cancelled" ||
+                  cloudPhase === "rejected" ||
+                  cloudPhase === "detached") ? (
+                <>
+                  <span>{describe(cloudRun.phase)}</span>
+                  {cloudRun.phase.phase === "detached" &&
+                    visibleCloudTarget && (
+                      <button
+                        className="text-button"
+                        onClick={() => {
+                          if (cloudRun.phase.phase === "detached") {
+                            void openCloudResult(cloudRun.phase.job);
+                          }
+                        }}
+                      >
+                        {msg("Voir le statut")}
+                      </button>
+                    )}
+                </>
+              ) : !native ? (
+                msg("Aperçu de l’interface")
+              ) : null)}
           </span>
           <span>
             {workspace ? workspace.name : msg("Aucun dossier ouvert")}
@@ -1491,34 +1550,32 @@ export default function App() {
       </div>
       {/* A quote is a decision, not news: nothing is spent until it is taken,
           so it is offered wherever the reader happens to be. */}
-      {quote && (page !== "analyses" || selectedJob) && (
+      {quote && showQuoteToast && (
         <div className="toast decision">
           <QuoteDecision quote={quote} run={cloudRun} />
         </div>
       )}
-      {finishedJob &&
-        visibleCloudTarget &&
-        (page !== "analyses" || selectedJob) && (
-          <div className="toast decision" role="status">
-            <span>
-              <strong>{msg("Analyse terminée")}</strong>
-              <small>{msg("Ses résultats sont prêts.")}</small>
-            </span>
-            <button
-              className="primary"
-              onClick={() => void openCloudResult(finishedJob)}
-            >
-              {msg("Voir les résultats")}
-            </button>
-            <button
-              className="icon"
-              aria-label={msg("Fermer la notification")}
-              onClick={() => setFinishedJob("")}
-            >
-              <X size={17} />
-            </button>
-          </div>
-        )}
+      {showFinishedToast && (
+        <div className="toast decision" role="status">
+          <span>
+            <strong>{msg("Analyse terminée")}</strong>
+            <small>{msg("Ses résultats sont prêts.")}</small>
+          </span>
+          <button
+            className="primary"
+            onClick={() => void openCloudResult(finishedJob)}
+          >
+            {msg("Voir les résultats")}
+          </button>
+          <button
+            className="icon"
+            aria-label={msg("Fermer la notification")}
+            onClick={() => setFinishedJob("")}
+          >
+            <X size={17} />
+          </button>
+        </div>
+      )}
       {message && (
         <div
           className="toast"
@@ -1557,6 +1614,10 @@ export default function App() {
       {launch && !login && (
         <AnalysisLaunch
           launch={launch}
+          chooseMode={(mode) => {
+            setLaunchError("");
+            setLaunch((target) => target && { ...target, mode });
+          }}
           signIn={cloud.me ? undefined : () => setLogin(true)}
           analyserInfo={analyserInfo}
           analyserError={analyserError}

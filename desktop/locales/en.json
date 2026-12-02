@@ -274,6 +274,7 @@
   "Choisir ctrace": "Choose ctrace",
   "Vérifier à nouveau": "Check again",
   "Dans le cloud": "In the cloud",
+  "Mode d’analyse": "Analysis mode",
   "Les fichiers du dossier, hors fichiers masqués et certains identifiants, sont envoyés à CoreTrace Cloud avant le calcul du devis. Vous confirmez les CTU avant le lancement.": "Files in this folder, excluding hidden files and certain credentials, will be uploaded to CoreTrace Cloud for a quote. You confirm the cost before analysis starts.",
   "Envoyer le dossier et calculer le devis · ": "Upload folder and get quote · ",
   "Une connexion et une organisation sont nécessaires.": "Sign in and select an organization to continue.",

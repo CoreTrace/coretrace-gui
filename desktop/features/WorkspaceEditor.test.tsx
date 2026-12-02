@@ -12,6 +12,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OnMount } from "@monaco-editor/react";
 import { WorkspaceEditor, type EditorHandle } from "./WorkspaceEditor";
+import { isMakefile } from "./makefile";
+import { workspaceLabel } from "../pathLabels";
 import { ConfirmProvider } from "../components/Dialog";
 import { desktop } from "../bridge";
 import type { Document } from "../types";
@@ -118,6 +120,11 @@ vi.mock("@monaco-editor/react", () => ({
   },
 }));
 vi.mock("monaco-editor/esm/vs/editor/editor.api", () => ({
+  languages: {
+    register: vi.fn(),
+    setLanguageConfiguration: vi.fn(),
+    setMonarchTokensProvider: vi.fn(),
+  },
   Uri: { parse: (uri: string) => uri },
   editor: { getModel: (uri: string) => models.get(uri) },
 }));
@@ -126,6 +133,30 @@ vi.mock("monaco-editor/esm/vs/editor/editor.worker?worker", () => ({
   default: class {},
 }));
 afterEach(cleanup);
+it("recognizes Makefiles by basename and make include files by extension", () => {
+  for (const path of [
+    "Makefile",
+    "src/makefile",
+    "build/GNUmakefile",
+    "BSDmakefile",
+    "config/rules.mk",
+    "windows\\build.mak",
+  ])
+    expect(isMakefile(path)).toBe(true);
+  for (const path of ["Makefile.txt", "Makefile/main.c", "README"])
+    expect(isMakefile(path)).toBe(false);
+});
+it("distinguishes equally named Windows projects by their shortest unique paths", () => {
+  const roots = ["team-a", "team-b"].map((id) => ({
+    id,
+    name: "project",
+    path: ["C:", "shared", id, "project"].join("\\"),
+  }));
+  expect(roots.map((root) => workspaceLabel(root, roots))).toEqual([
+    "team-a/project",
+    "team-b/project",
+  ]);
+});
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute("open", "");

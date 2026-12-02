@@ -1,6 +1,7 @@
 import { msg } from "../i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CloudRun } from "./CloudRun";
+import { describeLocalRun } from "../localRunStatus";
 import {
   ArrowLeft,
   FileCode2,
@@ -20,6 +21,7 @@ import type {
   FindingSource,
   SourceExcerpt,
   Job,
+  LocalFolderProgress,
   LocalResult,
   LocalRun,
   Repository,
@@ -706,7 +708,7 @@ function JobDetail({
       </button>
       <div className="page-heading">
         <div>
-          <h1>
+          <h1 data-report-title="cloud" tabIndex={-1}>
             {job.source?.repo_full_name ?? job.label ?? msg("Analyse cloud")}
           </h1>
           <p>
@@ -869,7 +871,9 @@ export function Analyses({
   restoreFocus = 0,
   restorePosition,
   local,
+  localWorkspace,
   localRunning,
+  localProgress,
   launchBusy,
   activity,
   retryLocal,
@@ -903,7 +907,9 @@ export function Analyses({
   restoreFocus?: number;
   restorePosition?: () => void;
   local: LocalResult | null;
+  localWorkspace?: Workspace;
   localRunning: boolean;
+  localProgress?: LocalFolderProgress | null;
   launchBusy?: boolean;
   activity?: {
     workspace: Workspace;
@@ -1012,10 +1018,10 @@ export function Analyses({
   const localReport = parsedLocal?.runId === localId ? parsedLocal : null;
   const reportInArtifacts =
     !!local?.artifactsAvailable && (local.coverage?.valid ?? 0) > 0;
-  const localSource: FindingSource = activity
+  const localSource: FindingSource = localWorkspace
     ? {
         kind: "workspace",
-        workspace: activity.workspace,
+        workspace: localWorkspace,
         historical: !!local?.historical,
       }
     : { kind: "unknown" };
@@ -1146,7 +1152,7 @@ export function Analyses({
               </h2>
               {localRunning ? (
                 <>
-                  <p role="status">{msg("Analyse en cours…")}</p>
+                  <p>{describeLocalRun(localProgress)}</p>
                   <button
                     onClick={() =>
                       void desktop
@@ -1283,7 +1289,7 @@ export function Analyses({
           {local && (
             <section className="panel">
               <div className="section-heading">
-                <h2>
+                <h2 data-report-title="local" tabIndex={-1}>
                   {local.historical
                     ? msg("Analyse locale sélectionnée")
                     : msg("Dernière analyse locale")}

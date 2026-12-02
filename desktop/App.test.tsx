@@ -18,10 +18,18 @@ import { afterEach, beforeAll, beforeEach, expect, it, test, vi } from "vitest";
 import App from "./App";
 import { ConfirmProvider } from "./components/Dialog";
 import { desktop } from "./bridge";
-import type { FindingSource, Workspace } from "./types";
+import type { Job, Workspace } from "./types";
 
 const workspaceA: Workspace = { id: "w1", name: "alpha", path: "/work/alpha" };
 const workspaceB: Workspace = { id: "w2", name: "beta", path: "/work/beta" };
+const cloudReport: Job = {
+  id: "job-report",
+  label: "Rapport cloud",
+  status: "completed",
+  runs: [],
+  created_at: "2026-01-01T10:00:00Z",
+};
+let renderRealAnalyses = false;
 
 type CloseHandler = (event: {
   preventDefault: () => void;
@@ -88,28 +96,44 @@ vi.mock("./features/WorkspaceEditor", () => ({
     );
   }),
 }));
-vi.mock("./features/Dashboard", () => ({
-  Dashboard: (props: { openFolder: () => void }) => (
-    <button onClick={props.openFolder}>Ouvrir depuis le tableau de bord</button>
+vi.mock("./features/Dashboard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./features/Dashboard")>()),
+  Dashboard: (props: {
+    openFolder: () => void;
+    selectJob: (job: Job) => void;
+  }) => (
+    <>
+      <button onClick={props.openFolder}>
+        Ouvrir depuis le tableau de bord
+      </button>
+      <button onClick={() => props.selectJob(cloudReport)}>
+        Ouvrir le rapport cloud
+      </button>
+    </>
   ),
 }));
 vi.mock("./features/Repositories", () => ({ Repositories: () => null }));
-vi.mock("./features/Analyses", () => ({
-  Analyses: (props: {
-    openFinding: (path: string, line: number, source: FindingSource) => void;
-  }) => (
-    <button
-      onClick={() =>
-        props.openFinding("src/main.cpp", 21, {
-          kind: "workspace",
-          workspace: workspaceB,
-        })
-      }
-    >
-      Ouvrir le résultat de beta
-    </button>
-  ),
-}));
+vi.mock("./features/Analyses", async (importOriginal) => {
+  const { Analyses } =
+    await importOriginal<typeof import("./features/Analyses")>();
+  return {
+    Analyses: (props: React.ComponentProps<typeof Analyses>) =>
+      renderRealAnalyses ? (
+        <Analyses {...props} />
+      ) : (
+        <button
+          onClick={() =>
+            props.openFinding("src/main.cpp", 21, {
+              kind: "workspace",
+              workspace: workspaceB,
+            })
+          }
+        >
+          Ouvrir le résultat de beta
+        </button>
+      ),
+  };
+});
 vi.mock("./features/Settings", () => ({ Settings: () => null }));
 vi.mock("./bridge", () => ({
   native: true,
@@ -152,6 +176,7 @@ beforeAll(() => {
   };
 });
 beforeEach(() => {
+  renderRealAnalyses = false;
   vi.resetAllMocks();
   localStorage.clear();
   saveDrafts.mockResolvedValue(undefined);
@@ -164,6 +189,9 @@ beforeEach(() => {
   // A session that cannot be restored is a first run, not a failure.
   vi.mocked(desktop.restoreSession).mockRejectedValue(new Error("no session"));
   vi.mocked(desktop.cloudRunStatus).mockResolvedValue({ phase: "idle" });
+  vi.mocked(desktop.readCloud).mockImplementation(async (resource) =>
+    resource === "job" ? cloudReport : [],
+  );
   vi.mocked(desktop.localHistory).mockResolvedValue([]);
   vi.mocked(desktop.analyserStatus).mockResolvedValue({
     available: { version: "v0.85.0", bytes: 96_946_015 },
@@ -480,6 +508,9 @@ it("starts managed preparation after restoring and shares it with the first loca
 });
 
 it("shows folder progress and defers update installation until local work finishes", async () => {
+  renderRealAnalyses = true;
+  const cloudStatus = vi.mocked(desktop.cloudRunStatus);
+  cloudStatus.mockRejectedValue(new Error("Status temporarily unavailable"));
   vi.mocked(desktop.checkUpdate).mockResolvedValue("9.0.0");
   vi.mocked(desktop.downloadUpdate).mockResolvedValue(undefined);
   vi.mocked(desktop.analyserStatus).mockResolvedValue({
@@ -532,23 +563,134 @@ it("shows folder progress and defers update installation until local work finish
   await user.click(restart);
   expect(desktop.installUpdate).not.toHaveBeenCalled();
   expect(desktop.installAnalyser).not.toHaveBeenCalled();
+  const footer = screen.getByRole("contentinfo");
+  const localCard = screen
+    .getByRole("heading", {
+      name: "Analyse sur cette machine · alpha",
+    })
+    .closest("section")!;
   expect(
-    await screen.findByText(/Découverte des sources.*14 découverts/),
+    await within(localCard).findByText(/Découverte des sources.*14 découverts/),
   ).toBeDefined();
+  const liveLocalStatus = within(footer).getByText(
+    /Découverte des sources.*14 découverts/,
+  );
+  expect(liveLocalStatus.getAttribute("role")).toBe("status");
+  expect(
+    within(localCard).getByRole("button", { name: "Arrêter" }),
+  ).toBeDefined();
+  expect(within(footer).queryByRole("button", { name: "Arrêter" })).toBeNull();
   progress.mockResolvedValue({
     discovering: false,
     counts: { discovered: 14, completed: 3, skipped: 1, failed: 2 },
   });
   expect(
-    await screen.findByText(
+    await within(localCard).findByText(
       /3 terminés.*1 ignorés.*2 en échec/,
       {},
       { timeout: 2500 },
     ),
   ).toBeDefined();
+  expect(liveLocalStatus.textContent).toContain("3 terminés");
+  cloudStatus.mockResolvedValue({ phase: "running", job: "restored-job" });
+  await user.click(screen.getByRole("button", { name: "Accueil" }));
+  expect(within(footer).getByRole("button", { name: "Arrêter" })).toBeDefined();
+  await within(footer).findByRole("button", { name: "Annuler" });
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir le rapport cloud" }),
+  );
+  expect(within(footer).getByRole("button", { name: "Arrêter" })).toBeDefined();
+  expect(within(footer).getByRole("button", { name: "Annuler" })).toBeDefined();
+  await user.click(within(footer).getByRole("button", { name: "Arrêter" }));
+  expect(desktop.cancelLocal).toHaveBeenCalledOnce();
   await act(async () => finish());
   expect(screen.queryByText(/14 découverts/)).toBeNull();
   expect((restart as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("resets the shared scroll and focuses a cloud report opened from Home", async () => {
+  renderRealAnalyses = true;
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  const main = screen.getByRole("main");
+  main.scrollTop = 850;
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir le rapport cloud" }),
+  );
+  expect(main.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(
+    screen.getByRole("heading", { name: "Rapport cloud" }),
+  );
+});
+
+it("shows a cloud stop control on its card and moves it to the footer in report details", async () => {
+  renderRealAnalyses = true;
+  vi.mocked(desktop.status).mockResolvedValue({
+    signedIn: true,
+    baseUrl: "https://api.coretrace.fr/v1",
+  });
+  vi.mocked(desktop.readCloud).mockImplementation(async (resource) => {
+    if (resource === "me") {
+      return {
+        principal: { kind: "user" },
+        orgs: [{ id: "org", slug: "alpha-cloud" }],
+      };
+    }
+    return resource === "job" ? cloudReport : [];
+  });
+  vi.mocked(desktop.startCloudRun).mockImplementation(async () => {
+    vi.mocked(desktop.cloudRunStatus).mockResolvedValue({
+      phase: "running",
+      job: "active-job",
+    });
+  });
+  const user = userEvent.setup();
+  render(
+    <ConfirmProvider>
+      <App />
+    </ConfirmProvider>,
+  );
+  await openWorkspaceA(user);
+  await user.click(screen.getByText("Lancer l’analyse sur ce fichier"));
+  const launch = await screen.findByRole("dialog", {
+    name: "Analyser alpha ?",
+  });
+  await user.click(
+    within(launch).getByRole("radio", { name: "Dans le cloud" }),
+  );
+  await user.click(
+    await within(launch).findByRole("button", {
+      name: /calculer le devis.*alpha-cloud/,
+    }),
+  );
+  const card = (
+    await screen.findByRole("heading", {
+      name: "Analyse dans le cloud · alpha",
+    })
+  ).closest("section")!;
+  const footer = screen.getByRole("contentinfo");
+  expect(
+    within(card).getByText("Analyse en cours dans le cloud"),
+  ).toBeDefined();
+  expect(within(card).queryByRole("status")).toBeNull();
+  expect(within(card).getByRole("button", { name: "Annuler" })).toBeDefined();
+  expect(within(footer).queryByRole("button", { name: "Annuler" })).toBeNull();
+  const liveCloudStatus = within(footer).getByText(
+    "Analyse en cours dans le cloud",
+  );
+  expect(liveCloudStatus.getAttribute("role")).toBe("status");
+
+  await user.click(screen.getByRole("button", { name: "Accueil" }));
+  await user.click(
+    screen.getByRole("button", { name: "Ouvrir le rapport cloud" }),
+  );
+  await user.click(within(footer).getByRole("button", { name: "Annuler" }));
+  expect(desktop.cancelCloudRun).toHaveBeenCalledWith(undefined);
+  expect(liveCloudStatus.isConnected).toBe(true);
 });
 
 it("keeps the launch dialog and stops the run when saving fails", async () => {
@@ -603,6 +745,10 @@ it("shows the reviewed quote in the global toast and dismisses its expiry notice
   expect(
     screen.getByText(/Organisation : quote-org.*Valable jusqu’au/),
   ).toBeDefined();
+  const liveCloudStatus = within(screen.getByRole("contentinfo")).getByText(
+    "Devis disponible",
+  );
+  expect(liveCloudStatus.getAttribute("role")).toBe("status");
   const now = vi.spyOn(Date, "now").mockReturnValue(expiry);
   try {
     await act(() => window.dispatchEvent(new Event("focus")));
@@ -615,11 +761,31 @@ it("shows the reviewed quote in the global toast and dismisses its expiry notice
     job: "job-42",
   });
   const expired = await screen.findByText(/Le devis pour quote-org a expiré/);
+  expect(liveCloudStatus.textContent).toBe("Devis expiré");
   expect(screen.queryByText(/Cette analyse coûtera 0 CTU/)).toBeNull();
   expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Fermer le message" }));
   expect(expired.isConnected).toBe(false);
 });
+
+it.each([
+  [{ phase: "done", job: "restored-job" }, "Analyse terminée"],
+  [{ phase: "failed", reason: "Commande refusée" }, "Échec de l’analyse"],
+] as const)(
+  "announces a restored $0.phase cloud phase off-card",
+  async (phase, message) => {
+    vi.mocked(desktop.cloudRunStatus).mockResolvedValue(phase);
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>,
+    );
+    const region = await within(screen.getByRole("contentinfo")).findByText(
+      message,
+    );
+    expect(region.getAttribute("role")).toBe("status");
+  },
+);
 
 it("can stop a cloud run from the footer while confirmation is pending", async () => {
   const status = vi.mocked(desktop.cloudRunStatus);
@@ -656,14 +822,22 @@ it("can stop a cloud run from the footer while confirmation is pending", async (
   );
   await user.click(stop);
   expect(desktop.cancelCloudRun).toHaveBeenCalledWith(undefined);
-  expect(await screen.findByText("Arrêt demandé…")).toBeDefined();
+  await waitFor(() => {
+    expect(
+      screen
+        .getAllByRole("status")
+        .filter((region) => region.textContent === "Arrêt demandé…"),
+    ).toHaveLength(1);
+  });
   expect(screen.queryByRole("button", { name: "Annuler" })).toBeNull();
   status.mockResolvedValue({ phase: "cancelled", spent: true });
   await act(async () => finishConfirmation());
   expect(
-    await screen.findByText(
-      /Les CTU réservés suivent les règles de la plateforme/,
-    ),
+    (
+      await screen.findAllByText(
+        /Les CTU réservés suivent les règles de la plateforme/,
+      )
+    ).find((element) => element.getAttribute("role") === "status"),
   ).toBeDefined();
 });
 
@@ -692,12 +866,15 @@ it("opens a finding in its producing workspace and preserves the report on failu
   await screen.findByText("Le fichier ne peut pas être ouvert");
   expect(desktop.read).toHaveBeenCalledWith(workspaceB.id, "src/main.cpp");
   expect(editorOpen).toHaveBeenCalledWith("src/main.cpp", 21);
+  const main = screen.getByRole("main");
+  main.scrollTop = 400;
   await user.click(
     screen.getByRole("button", { name: "Ouvrir le résultat de beta" }),
   );
   await user.click(
     await screen.findByRole("button", { name: "Revenir aux résultats" }),
   );
+  await waitFor(() => expect(main.scrollTop).toBe(400));
   expect(
     screen.getByRole("button", { name: "Ouvrir le résultat de beta" }),
   ).toBeDefined();
@@ -738,6 +915,14 @@ it("returns from device sign-in to the same cloud launch before sending any file
   await user.click(screen.getByText("Lancer l’analyse sur ce fichier"));
   let launch = await screen.findByRole("dialog", { name: "Analyser alpha ?" });
   expect(launch.textContent).toContain("/work/alpha");
+  expect(
+    within(launch).queryByRole("button", { name: "Se connecter à CoreTrace" }),
+  ).toBeNull();
+  within(launch).getByRole("radio", { name: "Dans le cloud" }).focus();
+  await user.keyboard(" ");
+  expect(
+    within(launch).getByRole("radio", { name: "Dans le cloud", checked: true }),
+  ).toBeDefined();
   await user.click(
     within(launch).getByRole("button", { name: "Se connecter à CoreTrace" }),
   );
@@ -750,13 +935,19 @@ it("returns from device sign-in to the same cloud launch before sending any file
     { name: "Analyser alpha ?" },
     { timeout: 3000 },
   );
-  expect(launch.textContent).toContain("main.c");
-  expect(
-    within(launch).getByRole("button", {
-      name: /calculer le devis.*alpha-cloud/,
-    }),
-  ).toBeDefined();
+  expect(launch.textContent).not.toContain("main.c");
+  const quote = within(launch).getByRole("button", {
+    name: /calculer le devis.*alpha-cloud/,
+  });
+  const notice = document.getElementById(
+    quote.getAttribute("aria-describedby")!,
+  );
+  expect(notice?.textContent).toContain("avant le calcul du devis");
   expect(launch.textContent).toContain("Vous confirmez les CTU");
+  await user.click(
+    within(launch).getByRole("radio", { name: "Sur cette machine" }),
+  );
+  expect(launch.textContent).toContain("main.c");
   expect(desktop.startCloudRun).not.toHaveBeenCalled();
   expect(desktop.confirmCloudRun).not.toHaveBeenCalled();
 });

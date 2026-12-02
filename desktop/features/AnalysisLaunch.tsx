@@ -1,6 +1,6 @@
 import { msg } from "../i18n";
 import { planFor } from "../cloudTools";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   buildConfigPayload,
   schemaFields,
@@ -18,7 +18,7 @@ import {
 import { ToolCoverage } from "../components/ToolCoverage";
 import { Dialog } from "../components/Dialog";
 import { downloadSize } from "../launch";
-import type { Plan, Tool, ToolStatus, Workspace } from "../types";
+import type { Plan, Tool, Workspace } from "../types";
 import { CloudToolPicker, useToolSelection } from "./CloudToolPicker";
 
 const LOCAL_STACK = "stack-analyzer";
@@ -56,7 +56,13 @@ export type LaunchOptions = {
   local?: LocalToolOverrides;
 };
 
-export type LaunchTarget = { workspace: Workspace; file?: string };
+export type LaunchTarget = {
+  workspace: Workspace;
+  file?: string;
+  mode?: LaunchMode;
+};
+
+type LaunchMode = "local" | "cloud";
 
 export function AnalysisLaunch({
   launch,
@@ -78,6 +84,7 @@ export function AnalysisLaunch({
   cancelInstall,
   close,
   chooseFolder,
+  chooseMode,
   signIn,
 }: {
   launch: LaunchTarget;
@@ -106,8 +113,18 @@ export function AnalysisLaunch({
   cancelInstall: () => void;
   close: () => void;
   chooseFolder: () => void;
+  chooseMode: (mode: LaunchMode) => void;
   signIn?: () => void;
 }) {
+  const mode = launch.mode ?? "local";
+  const local = mode === "local";
+  const modeGroup = useId();
+  const bodyId = useId();
+  const bodyRef = useRef<HTMLElement>(null);
+  const uploadNoticeId = useId();
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [mode, launchError]);
   const localAvailable = !!(
     analyserInfo?.path ||
     analyserInfo?.available ||
@@ -167,10 +184,7 @@ export function AnalysisLaunch({
     else if (file) void runAnalysis("local", file);
     else void runAnalysis("local");
   };
-  const localDisabled =
-    preparing ||
-    !!analyserInfo?.prerequisite ||
-    hasOptionErrors(localTools, localSettings);
+  const localDisabled = preparing || hasOptionErrors(localTools, localSettings);
   const selection = useToolSelection(launch.workspace, cloudTools, cloudScope);
   const configScope = JSON.stringify([
     cloudScope,
@@ -214,8 +228,37 @@ export function AnalysisLaunch({
   // Left as it was, the platform decides, as it always has, even when nothing
   // was preselected. Emptied by the reader, it is a run of no tools: no run.
   const nothingChosen = selection.edited && selection.selected.length === 0;
+  const prerequisite = analyserInfo?.prerequisite;
+  const managedError = analyserInfo?.managedError;
+  const progress =
+    installing && !analyserPath && analyserInfo?.available
+      ? analyserInfo.received
+      : null;
+  const analyserIssue = prerequisite || managedError || analyserError;
+  const localError = analyserIssue ? errorMessage(analyserIssue) : "";
   return (
-    <Dialog title={msg("Analyser {0} ?", launch.workspace.name)} close={close}>
+    <Dialog
+      title={msg("Analyser {0} ?", launch.workspace.name)}
+      close={close}
+      className="launch-dialog"
+    >
+      <fieldset className="launch-mode" aria-label={msg("Mode d’analyse")}>
+        {(["local", "cloud"] as const).map((value) => (
+          <label key={value}>
+            <input
+              type="radio"
+              name={modeGroup}
+              checked={mode === value}
+              disabled={preparing}
+              aria-controls={bodyId}
+              onChange={() => chooseMode(value)}
+            />
+            {value === "local"
+              ? msg("Sur cette machine")
+              : msg("Dans le cloud")}
+          </label>
+        ))}
+      </fieldset>
       <dl className="launch-target">
         <div>
           <dt>{msg("Projet")}</dt>
@@ -225,7 +268,7 @@ export function AnalysisLaunch({
           <dt>{msg("Périmètre")}</dt>
           <dd>
             {msg("Dossier entier")}
-            {launch.file && (
+            {local && launch.file && (
               <>
                 {msg(", ou ")}
                 <code>{launch.file}</code>
@@ -235,215 +278,220 @@ export function AnalysisLaunch({
           </dd>
         </div>
       </dl>
-      <section className="launch-options">
-        <div>
-          <h3>{msg("Sur cette machine")}</h3>
-          <p>
-            {msg(
+      <p className="launch-notice" id={uploadNoticeId}>
+        {local
+          ? msg(
               "Les fichiers restent sur cette machine. Aucun CTU n’est utilisé.",
-            )}
-          </p>
-          {analyserInfo?.path ? (
-            <p className="muted">
-              {msg("Analyseur ")}
-              {analyserInfo.installedVersion ?? msg("choisi manuellement")}
-            </p>
-          ) : installing ? (
-            <p role="status">{msg("Préparation de l’analyseur CoreTrace…")}</p>
-          ) : analyserInfo?.available ? (
-            <p>
-              {msg(
-                "Pour analyser sur cette machine, CoreTrace doit télécharger son analyseur officiel. ",
-              )}
-              {analyserInfo.available.version} ·{" "}
-              {downloadSize(analyserInfo.available.bytes)}
-            </p>
-          ) : analyserInfo ? (
-            <p>
-              {msg(
-                "Aucun téléchargement officiel compatible. Choisissez un exécutable ctrace installé.",
-              )}
-            </p>
-          ) : (
-            <p role="status">
-              {analyserError || msg("Vérification de l’analyseur…")}
-            </p>
-          )}
-          {installing &&
-            analyserInfo?.available &&
-            analyserInfo.received != null && (
-              <div role="status">
-                <p>
-                  {analyserInfo.received === analyserInfo.available.bytes
-                    ? msg("Vérification et installation…")
-                    : msg("Téléchargement de l’analyseur…")}
-                </p>
-                <progress
-                  aria-label={msg("Téléchargement de l’analyseur")}
-                  value={analyserInfo.received ?? 0}
-                  max={analyserInfo.available.bytes}
-                />
-              </div>
-            )}
-          {installing && (
-            <button onClick={cancelInstall}>
-              {msg("Annuler le téléchargement")}
-            </button>
-          )}
-          {analyserInfo?.prerequisite && (
-            <div>
-              <p role="alert">{errorMessage(analyserInfo.prerequisite)}</p>
-              <button
-                disabled={preparing}
-                onClick={() => void refreshAnalyser()}
-              >
-                {msg("Vérifier les prérequis")}
-              </button>
-            </div>
-          )}
-          {analyserInfo?.managedError && (
-            <p role="alert">{errorMessage(analyserInfo.managedError)}</p>
-          )}
-          <ToolCoverage analyser={analyserInfo?.path ?? ""} />
-          <ToolOptionsEditor
-            tools={localTools}
-            state={localSettings}
-            change={(settings) =>
-              setLocalDraft({ path: analyserPath, settings })
-            }
-            disabled={preparing}
-          />
-          {detected?.error && (
-            <p className="muted small">
-              {msg("Options locales indisponibles · ")}
-              {detected.error}
-            </p>
-          )}
-          {supported && !localTools.length && (
-            <p className="muted small">
-              {msg(
-                "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.",
-              )}
-            </p>
-          )}
-          {dirty && (
-            <p>
-              {msg(
-                "Les modifications du fichier ou du dossier analysé seront enregistrées avant le lancement.",
-              )}
-            </p>
-          )}
-          {localAvailable && (
-            <div className="inline">
-              <button
-                className="primary"
-                disabled={localDisabled}
-                onClick={() => runLocal()}
-              >
-                {analyserInfo?.path
-                  ? dirty
-                    ? msg("Enregistrer et analyser le dossier")
-                    : msg("Analyser le dossier")
-                  : installing
-                    ? msg("Analyser après la préparation")
-                    : msg("Télécharger et analyser le dossier")}
-              </button>
-              {launch.file && (
-                <button
-                  disabled={localDisabled}
-                  onClick={() => runLocal(launch.file)}
-                >
-                  {analyserInfo?.path
-                    ? fileDirty
-                      ? msg("Enregistrer et analyser")
-                      : msg("Analyser")
-                    : msg("Télécharger et analyser")}{" "}
-                  {launch.file}
-                </button>
-              )}
-            </div>
-          )}
-          {!analyserInfo?.path && !installing && (
-            <button
-              disabled={preparing}
-              onClick={() => void chooseLocalAnalyser()}
-            >
-              {msg("Choisir ctrace")}
-            </button>
-          )}
-          {analyserError && (
-            <button disabled={preparing} onClick={() => void refreshAnalyser()}>
-              {msg("Vérifier à nouveau")}
-            </button>
-          )}
-        </div>
-        <div>
-          <h3>{msg("Dans le cloud")}</h3>
-          <p>
-            {msg(
+            )
+          : msg(
               "Les fichiers du dossier, hors fichiers masqués et certains identifiants, sont envoyés à CoreTrace Cloud avant le calcul du devis. Vous confirmez les CTU avant le lancement.",
             )}
+      </p>
+      <section className="launch-options" id={bodyId} ref={bodyRef}>
+        {launchError && (
+          <p className="error" role="alert">
+            {launchError}
           </p>
-          {org ? (
+        )}
+        {local ? (
+          <>
+            {localError && !installing && localError !== launchError && (
+              <p role="alert">{localError}</p>
+            )}
+            {installing && !analyserPath ? (
+              progress != null && analyserInfo?.available ? (
+                <div role="status">
+                  <p>
+                    {progress === analyserInfo.available.bytes
+                      ? msg("Vérification et installation…")
+                      : msg("Téléchargement de l’analyseur…")}
+                  </p>
+                  <progress
+                    aria-label={msg("Téléchargement de l’analyseur")}
+                    value={progress}
+                    max={analyserInfo.available.bytes}
+                  />
+                </div>
+              ) : (
+                <p role="status">
+                  {msg("Préparation de l’analyseur CoreTrace…")}
+                </p>
+              )
+            ) : prerequisite ? null : analyserPath ? (
+              <p className="muted">
+                {msg("Analyseur ")}
+                {analyserInfo.installedVersion ?? msg("choisi manuellement")}
+              </p>
+            ) : localError ? null : analyserInfo?.available ? (
+              <p>
+                {msg(
+                  "Pour analyser sur cette machine, CoreTrace doit télécharger son analyseur officiel. ",
+                )}
+                {analyserInfo.available.version} ·{" "}
+                {downloadSize(analyserInfo.available.bytes)}
+              </p>
+            ) : launchError ? null : analyserInfo ? (
+              <p>
+                {msg(
+                  "Aucun téléchargement officiel compatible. Choisissez un exécutable ctrace installé.",
+                )}
+              </p>
+            ) : (
+              <p role="status">{msg("Vérification de l’analyseur…")}</p>
+            )}
+            {analyserPath && !prerequisite && (
+              <ToolCoverage analyser={analyserPath} />
+            )}
+            <ToolOptionsEditor
+              tools={localTools}
+              state={localSettings}
+              change={(settings) =>
+                setLocalDraft({ path: analyserPath, settings })
+              }
+              disabled={preparing}
+            />
+            {detected?.error && (
+              <p className="muted small">
+                {msg("Options locales indisponibles · ")}
+                {detected.error}
+              </p>
+            )}
+            {supported && !localTools.length && (
+              <p className="muted small">
+                {msg(
+                  "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.",
+                )}
+              </p>
+            )}
+            {dirty && (
+              <p>
+                {msg(
+                  "Les modifications du fichier ou du dossier analysé seront enregistrées avant le lancement.",
+                )}
+              </p>
+            )}
+          </>
+        ) : org ? (
+          <>
+            <CloudToolPicker
+              tools={cloudTools}
+              plans={cloudPlans}
+              selection={selection}
+              disabled={preparing}
+            />
+            <ToolOptionsEditor
+              key={configScope}
+              tools={configurable}
+              state={cloudSettings}
+              change={(settings) =>
+                setCloudDraft({ scope: configScope, settings })
+              }
+              portable
+              disabled={preparing}
+            />
+          </>
+        ) : (
+          <p className="muted">
+            {msg("Une connexion et une organisation sont nécessaires.")}
+          </p>
+        )}
+      </section>
+      <footer>
+        <div className="launch-actions">
+          {local ? (
             <>
-              <CloudToolPicker
-                tools={cloudTools}
-                plans={cloudPlans}
-                selection={selection}
-                disabled={preparing}
-              />
-              <ToolOptionsEditor
-                key={configScope}
-                tools={configurable}
-                state={cloudSettings}
-                change={(settings) =>
-                  setCloudDraft({ scope: configScope, settings })
-                }
-                portable
-                disabled={preparing}
-              />
-              <button
-                disabled={
-                  preparing ||
-                  nothingChosen ||
-                  hasOptionErrors(configurable, cloudSettings)
-                }
-                onClick={() =>
-                  cloudConfig
-                    ? void runAnalysis("cloud", undefined, selection.selected, {
-                        cloud: cloudConfig,
-                      })
-                    : void runAnalysis("cloud", undefined, selection.request)
-                }
-              >
-                {msg("Envoyer le dossier et calculer le devis · ")}
-                {org}
-              </button>
-            </>
-          ) : (
-            <p className="muted">
-              {msg("Une connexion et une organisation sont nécessaires.")}{" "}
-              {signIn && (
-                <button onClick={signIn}>
-                  {msg("Se connecter à CoreTrace")}
+              {localAvailable && !prerequisite && (
+                <>
+                  <button
+                    className="primary"
+                    disabled={localDisabled}
+                    onClick={() => runLocal()}
+                  >
+                    {analyserInfo?.path
+                      ? dirty
+                        ? msg("Enregistrer et analyser le dossier")
+                        : msg("Analyser le dossier")
+                      : installing
+                        ? msg("Analyser après la préparation")
+                        : msg("Télécharger et analyser le dossier")}
+                  </button>
+                  {launch.file && (
+                    <button
+                      disabled={localDisabled}
+                      onClick={() => runLocal(launch.file)}
+                    >
+                      {analyserInfo?.path
+                        ? fileDirty
+                          ? msg("Enregistrer et analyser")
+                          : msg("Analyser")
+                        : msg("Télécharger et analyser")}{" "}
+                      {launch.file}
+                    </button>
+                  )}
+                </>
+              )}
+              {installing && !analyserPath && (
+                <button onClick={cancelInstall}>
+                  {msg("Annuler le téléchargement")}
                 </button>
               )}
-            </p>
-          )}
+              {!analyserPath && !installing && (
+                <button
+                  className={localAvailable ? undefined : "primary"}
+                  disabled={preparing}
+                  onClick={() => void chooseLocalAnalyser()}
+                >
+                  {msg("Choisir ctrace")}
+                </button>
+              )}
+              {analyserIssue && !installing && (
+                <button
+                  className={
+                    prerequisite && analyserPath ? "primary" : undefined
+                  }
+                  disabled={preparing}
+                  onClick={() => void refreshAnalyser()}
+                >
+                  {prerequisite
+                    ? msg("Vérifier les prérequis")
+                    : msg("Vérifier à nouveau")}
+                </button>
+              )}
+            </>
+          ) : org ? (
+            <button
+              className="primary"
+              aria-describedby={uploadNoticeId}
+              disabled={
+                preparing ||
+                nothingChosen ||
+                hasOptionErrors(configurable, cloudSettings)
+              }
+              onClick={() =>
+                cloudConfig
+                  ? void runAnalysis("cloud", undefined, selection.selected, {
+                      cloud: cloudConfig,
+                    })
+                  : void runAnalysis("cloud", undefined, selection.request)
+              }
+            >
+              {msg("Envoyer le dossier et calculer le devis · ")}
+              {org}
+            </button>
+          ) : signIn ? (
+            <button className="primary" onClick={signIn}>
+              {msg("Se connecter à CoreTrace")}
+            </button>
+          ) : null}
         </div>
-      </section>
-      {launchError && (
-        <p className="error" role="alert">
-          {launchError}
-        </p>
-      )}
-      <footer>
-        <button disabled={preparing} onClick={close}>
-          {msg("Annuler")}
-        </button>
-        <button disabled={preparing} onClick={chooseFolder}>
-          {msg("Ouvrir un autre dossier")}
-        </button>
+        <div className="launch-actions">
+          <button disabled={preparing} onClick={close}>
+            {msg("Annuler")}
+          </button>
+          <button disabled={preparing} onClick={chooseFolder}>
+            {msg("Ouvrir un autre dossier")}
+          </button>
+        </div>
       </footer>
     </Dialog>
   );

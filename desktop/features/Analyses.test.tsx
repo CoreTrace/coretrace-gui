@@ -61,7 +61,11 @@ const cloud = {
   jobs: [],
   refresh: vi.fn(),
 } as unknown as CloudModel;
-function form(local: LocalResult | null = null, model = cloud) {
+function form(
+  local: LocalResult | null = null,
+  model = cloud,
+  overrides: Partial<React.ComponentProps<typeof Analyses>> = {},
+) {
   const select = vi.fn();
   const notify = vi.fn();
   render(
@@ -85,11 +89,66 @@ function form(local: LocalResult | null = null, model = cloud) {
         reportedRuns={new Set<string>()}
         markReported={vi.fn()}
         login={vi.fn()}
+        {...overrides}
       />
     </ConfirmProvider>,
   );
   return { select, notify };
 }
+it("uses the historical report's workspace while a different workspace is running", async () => {
+  const workspace = { id: "history", name: "history", path: "/work/history" };
+  const previewFinding = vi.fn().mockResolvedValue(null);
+  form(
+    {
+      runId: "past",
+      exitCode: 0,
+      cancelled: false,
+      stdout: "",
+      stderr: "",
+      report: JSON.stringify({
+        findings: [
+          {
+            message: "Finding from history",
+            location: { path: "main.c", line: 5 },
+          },
+        ],
+      }),
+      historical: {
+        id: "past",
+        startedAt: 0,
+        label: workspace.name,
+        files: 1,
+        exitCode: 0,
+        cancelled: false,
+        warnings: [],
+        reportAvailable: true,
+        reported: false,
+      },
+    },
+    cloud,
+    {
+      localWorkspace: workspace,
+      localRunning: true,
+      activity: {
+        workspace: { id: "active", name: "active", path: "/work/active" },
+      },
+      previewFinding,
+    },
+  );
+  expect(
+    screen.getByRole("heading", {
+      name: "Analyse sur cette machine · active",
+    }),
+  ).toBeDefined();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "main.c:5" }),
+  );
+  expect(previewFinding).toHaveBeenCalledWith("main.c", 5, {
+    kind: "workspace",
+    workspace,
+    historical: true,
+  });
+});
 it("shows incomplete execution even when ctrace exits successfully", () => {
   form({
     runId: "run-1",

@@ -12,6 +12,7 @@ import {
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
 import "monaco-editor/esm/vs/basic-languages/monaco.contribution";
+import { isMakefile } from "./makefile";
 // editor.api ships no features: without this Ctrl+F opens nothing.
 import "monaco-editor/esm/vs/editor/contrib/find/browser/findController";
 import "monaco-editor/esm/vs/editor/contrib/toggleTabFocusMode/browser/toggleTabFocusMode";
@@ -29,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { desktop, errorMessage } from "../bridge";
+import { pathLabel, workspaceLabel } from "../pathLabels";
 import { isLocalSource } from "../launch";
 import { Dialog, useConfirm } from "../components/Dialog";
 import type { Document, Workspace } from "../types";
@@ -62,45 +64,32 @@ interface Props {
   busy: boolean;
   notify: (message: string) => void;
 }
-const language = (path: string) =>
-  ({
-    ts: "typescript",
-    tsx: "typescript",
-    js: "javascript",
-    jsx: "javascript",
-    py: "python",
-    rs: "rust",
-    c: "c",
-    h: "c",
-    cpp: "cpp",
-    cc: "cpp",
-    hpp: "cpp",
-    go: "go",
-    java: "java",
-    json: "json",
-    md: "markdown",
-    html: "html",
-    css: "css",
-    yaml: "yaml",
-    yml: "yaml",
-    sh: "shell",
-    toml: "ini",
-  })[path.split(".").pop() ?? ""] ?? "plaintext";
-
-function tabLabel(path: string, paths: string[]): string {
-  const segments = path.split("/");
-  for (let length = 1; length <= segments.length; length++) {
-    const suffix = segments.slice(-length).join("/");
-    if (
-      paths.every(
-        (other) =>
-          other === path || (!other.endsWith(`/${suffix}`) && other !== suffix),
-      )
-    ) {
-      return suffix;
-    }
-  }
-  return path;
+const languageByExtension: Record<string, string> = {
+  ts: "typescript",
+  tsx: "typescript",
+  js: "javascript",
+  jsx: "javascript",
+  py: "python",
+  rs: "rust",
+  c: "c",
+  h: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  hpp: "cpp",
+  go: "go",
+  java: "java",
+  json: "json",
+  md: "markdown",
+  html: "html",
+  css: "css",
+  yaml: "yaml",
+  yml: "yaml",
+  sh: "shell",
+  toml: "ini",
+};
+function language(path: string) {
+  if (isMakefile(path)) return "makefile";
+  return languageByExtension[path.split(".").pop() ?? ""] ?? "plaintext";
 }
 
 function Tree({
@@ -368,7 +357,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     const paths = tabs.map((tab) => tab.path);
     const pathSignature = JSON.stringify(paths);
     const tabLabels = useMemo(
-      () => new Map(paths.map((path) => [path, tabLabel(path, paths)])),
+      () => new Map(paths.map((path) => [path, pathLabel(path, paths)])),
       [pathSignature],
     );
     const modelPath = (path: string) =>
@@ -865,6 +854,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       }
     }, [active, visible]);
+    const roots = workspaces?.length ? workspaces : [workspace];
     return (
       <div
         className={`ide ${explorerOpen ? "" : "explorer-closed"}`}
@@ -889,7 +879,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
         >
           {visible &&
             explorerOpen &&
-            (workspaces?.length ? workspaces : [workspace]).map((w) => (
+            roots.map((w) => (
               <section
                 key={w.id}
                 className={`explorer-root${w.id === workspace.id ? " active-root" : ""}`}
@@ -898,7 +888,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   <button
                     className="explorer-toggle"
                     aria-expanded={!collapsed[w.id]}
-                    aria-label={`${collapsed[w.id] ? msg("Déplier") : msg("Replier")} ${w.name}`}
+                    aria-label={`${collapsed[w.id] ? msg("Déplier") : msg("Replier")} ${workspaceLabel(w, roots)}`}
                     onClick={() =>
                       setCollapsed((all) => ({ ...all, [w.id]: !all[w.id] }))
                     }
@@ -914,7 +904,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                     >
                       <FolderOpen size={14} />
                       <span className="explorer-name" title={w.path}>
-                        {w.name}
+                        {workspaceLabel(w, roots)}
                       </span>
                       {w.id === workspace.id && (
                         <span className="sr-only">{msg("Projet actif")}</span>

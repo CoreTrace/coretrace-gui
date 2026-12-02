@@ -13,7 +13,7 @@ export function QuoteDecision({
   return (
     <div className="quote-decision">
       <div>
-        <strong role="status">
+        <strong>
           {msg(
             "Cette analyse coûtera {0} CTU.",
             quote.ctu.toLocaleString(language()),

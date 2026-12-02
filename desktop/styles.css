@@ -389,7 +389,7 @@ small,
 }
 .app-status {
   border-top: 1px solid var(--line);
-  height: 27px;
+  min-height: 27px;
   flex-shrink: 0;
   padding: 0 20px;
   display: flex;
@@ -906,7 +906,7 @@ summary {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 18px 0;
+  padding-block: 18px;
   border-bottom: 1px solid var(--line-strong);
 }
 .setting-row p {
@@ -1099,12 +1099,15 @@ summary {
 }
 .active-project {
   display: flex;
+  flex-direction: row;
   align-items: center;
   min-width: 0;
   gap: 7px;
   font-weight: 600;
 }
 .active-project .folder-picker {
+  min-width: 0;
+  text-overflow: ellipsis;
   color: var(--text);
   border-color: var(--line-hover);
 }
@@ -1717,8 +1720,14 @@ dialog label {
 .app-status .grow {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 2px 12px;
   min-width: 0;
+}
+.app-status .footer-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .app-status .text-button {
   padding: 0 4px;
@@ -1816,19 +1825,107 @@ dialog textarea {
   font: inherit;
 }
 
-.launch-options {
-  display: grid;
-  gap: 12px;
+.launch-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(660px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  padding: clamp(12px, 3vw, 22px);
+  overflow: hidden;
 }
 
-.launch-options > div {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 14px;
-}
-
-.launch-options h3 {
+.launch-dialog > header,
+.launch-dialog .launch-target,
+.launch-dialog > .launch-notice,
+.launch-dialog > footer {
+  flex-shrink: 0;
   margin: 0;
+}
+
+.launch-dialog > header h2 {
+  overflow-wrap: anywhere;
+}
+
+.launch-mode {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.launch-dialog .launch-mode label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.launch-dialog .launch-mode label:has(input:checked) {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.launch-mode input[type="radio"] {
+  margin: 0;
+  width: auto;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.launch-dialog .launch-target {
+  gap: 4px;
+  max-height: 76px;
+  overflow: auto;
+}
+
+.launch-dialog .launch-options {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+  scrollbar-gutter: stable;
+  padding-right: 6px;
+}
+
+.launch-options p {
+  margin: 8px 0;
+}
+
+.launch-dialog > footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.launch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.launch-actions:empty {
+  display: none;
+}
+
+.launch-actions button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.launch-actions:last-child {
+  justify-content: flex-end;
+  margin-left: auto;
 }
 
 .tool-picker {
@@ -1845,9 +1942,73 @@ dialog textarea {
   font-weight: 600;
 }
 
-.launch-options .inline {
+.tool-options-editor {
+  min-width: 0;
+  margin: 16px 0;
+  gap: 12px;
+}
+
+.tool-options-mode {
+  display: flex;
   flex-wrap: wrap;
-  margin-bottom: 6px;
+  gap: 8px;
+}
+
+.tool-options-mode button[aria-pressed="false"] svg {
+  visibility: hidden;
+}
+
+.tool-options-mode button[aria-pressed="true"] {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.tool-options-editor > details {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.tool-options-editor summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.tool-options-editor summary ~ * {
+  margin-top: 12px;
+}
+
+.tool-options-group {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-inline: 0;
+  padding: 10px 12px 12px;
+}
+
+.tool-options-group legend {
+  padding-inline: 4px;
+}
+
+.tool-option-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.tool-option-field > small {
+  display: grid;
+  gap: 4px;
+}
+
+.tool-option-field > button {
+  justify-self: start;
 }
 
 progress {

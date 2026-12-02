@@ -1,5 +1,6 @@
 import { msg } from "../i18n";
 import { useEffect, useId, useRef, useState } from "react";
+import { Check } from "lucide-react";
 import {
   buildConfigPayload,
   formatOptionValue,
@@ -59,17 +60,18 @@ export function ToolOptionsEditor({
     }
   };
   return (
-    <fieldset className="tool-picker" disabled={disabled}>
+    <fieldset className="tool-picker tool-options-editor" disabled={disabled}>
       <legend>{msg("Paramètres des outils")}</legend>
       <p className="muted small">
         {msg("Les paramètres hérités conservent leurs valeurs par défaut.")}
       </p>
-      <div className="inline">
+      <div className="tool-options-mode">
         <button
           type="button"
           aria-pressed={!expert}
           onClick={() => setExpert(false)}
         >
+          <Check size={16} aria-hidden="true" />
           {msg("Guidé")}
         </button>
         <button
@@ -77,6 +79,7 @@ export function ToolOptionsEditor({
           aria-pressed={expert}
           onClick={() => setExpert(true)}
         >
+          <Check size={16} aria-hidden="true" />
           {msg("Expert")}
         </button>
       </div>
@@ -101,7 +104,7 @@ export function ToolOptionsEditor({
               </p>
             )}
             {groups.map((group) => (
-              <fieldset key={group}>
+              <fieldset key={group} className="tool-options-group">
                 <legend>{group}</legend>
                 {shown
                   .filter((field) => field.group === group)
@@ -244,9 +247,15 @@ function OptionControl({
     field.defaultValue === undefined
       ? msg("Valeur de l’outil")
       : msg("Par défaut : {0}", formatOptionValue(field, field.defaultValue));
+  const unit =
+    field.kind === "integer" || field.kind === "number"
+      ? field.unit
+      : undefined;
   return (
-    <div className="field">
-      <label htmlFor={id}>{field.label}</label>
+    <div className="tool-option-field">
+      <label htmlFor={id}>
+        {unit ? `${field.label} (${unit})` : field.label}
+      </label>
       {field.kind === "boolean" || field.kind === "enum" ? (
         <select
           {...attrs}
@@ -329,7 +338,12 @@ function OptionControl({
         />
       )}
       <small id={`${id}-details`} className={error ? "error" : "muted"}>
-        {error || [field.description, inherit].filter(Boolean).join(" · ")}
+        {error || (
+          <>
+            {field.description && <span>{field.description}</span>}
+            <span>{inherit}</span>
+          </>
+        )}
       </small>
       {value !== undefined &&
         field.kind !== "boolean" &&

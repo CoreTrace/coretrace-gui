@@ -14,10 +14,12 @@ export function Dialog({
   title,
   children,
   close,
+  className,
 }: {
   title: string;
   children: ReactNode;
   close: () => void;
+  className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -33,6 +35,7 @@ export function Dialog({
         close();
       }}
       aria-label={title}
+      className={className}
     >
       <header>
         <h2>{title}</h2>

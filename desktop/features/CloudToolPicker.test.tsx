@@ -90,6 +90,7 @@ function launch(
     <AnalysisLaunch
       launch={{
         workspace,
+        mode: analyserInfo ? "local" : "cloud",
       }}
       analyserInfo={analyserInfo}
       analyserError=""
@@ -107,6 +108,7 @@ function launch(
       cancelInstall={vi.fn()}
       close={vi.fn()}
       chooseFolder={vi.fn()}
+      chooseMode={vi.fn()}
     />,
   );
   return runAnalysis;
@@ -419,8 +421,10 @@ it("offers only settings supported by the installed local analyser and invokes t
   });
   const user = userEvent.setup();
   await user.click(await screen.findByText("stack-analyzer · v0.85.0"));
-  const limit = screen.getByRole("textbox", { name: "Limite de pile" });
-  expect(screen.queryByRole("textbox", { name: "Délai SMT" })).toBeNull();
+  const limit = screen.getByRole("textbox", {
+    name: "Limite de pile (octets)",
+  });
+  expect(screen.queryByRole("textbox", { name: /Délai SMT/ })).toBeNull();
   const run = screen.getByRole("button", { name: "Analyser le dossier" });
   await user.type(limit, "0");
   expect(run).toHaveProperty("disabled", true);
@@ -432,8 +436,66 @@ it("offers only settings supported by the installed local analyser and invokes t
   });
 });
 
+it("selects the option mode and labels the local timeout in milliseconds", async () => {
+  vi.mocked(desktop.allFiles).mockResolvedValue({ paths: [], partial: false });
+  vi.mocked(desktop.localToolCapabilities).mockResolvedValue({
+    version: "v0.85.0",
+    stackLimit: true,
+    smtTimeoutMs: true,
+  });
+  const invoke = launch([], [], ALPHA, {
+    available: null,
+    installedVersion: "v0.85.0",
+    path: "/opt/ctrace/bin/ctrace",
+    received: null,
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("stack-analyzer · v0.85.0"));
+  const guided = screen.getByRole("button", { name: "Guidé", pressed: true });
+  const expert = screen.getByRole("button", { name: "Expert", pressed: false });
+  expect(screen.queryByRole("textbox", { name: /Délai SMT/ })).toBeNull();
+
+  await user.click(expert);
+  expect(screen.getByRole("button", { name: "Expert", pressed: true })).toBe(
+    expert,
+  );
+  expect(screen.getByRole("button", { name: "Guidé", pressed: false })).toBe(
+    guided,
+  );
+  const timeout = screen.getByRole("textbox", { name: "Délai SMT (ms)" });
+  await user.type(timeout, "100");
+  await user.click(screen.getByRole("button", { name: "Analyser le dossier" }));
+  expect(invoke).toHaveBeenLastCalledWith("local", undefined, undefined, {
+    local: { smtTimeoutMs: 100 },
+  });
+});
+
 it("skips workspace indexing when no selectable cloud tool needs defaults", async () => {
   launch([]);
   await Promise.resolve();
   expect(desktop.allFiles).not.toHaveBeenCalled();
+});
+
+it("shows one blocking local prerequisite and one check action", () => {
+  launch([], [], ALPHA, {
+    path: null,
+    installedVersion: null,
+    available: null,
+    received: null,
+    prerequisite: "Platform prerequisite missing.",
+    managedError: "Managed preparation failed.",
+  });
+  expect(
+    screen.getAllByRole("alert").map((alert) => alert.textContent),
+  ).toEqual(["Platform prerequisite missing."]);
+  expect(
+    screen.queryByText(/Aucun téléchargement officiel compatible/),
+  ).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Vérifier les prérequis" }),
+  ).toBeDefined();
+  expect(
+    screen.queryByRole("button", { name: "Vérifier à nouveau" }),
+  ).toBeNull();
 });
