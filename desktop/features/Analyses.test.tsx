@@ -12,7 +12,7 @@ import { ConfirmProvider } from "../components/Dialog";
 import { desktop } from "../bridge";
 import type { CloudModel } from "../useCloud";
 import type { CloudRunModel } from "../useCloudRun";
-import type { LocalResult } from "../types";
+import type { Job, LocalResult, LocalRun } from "../types";
 vi.mock("../bridge", () => ({
   desktop: {
     analyseCloud: vi.fn(),
@@ -631,6 +631,83 @@ it("distinguishes an omitted preview from missing raw analysis coverage", async 
     screen.getByRole("button", { name: "Ouvrir les fichiers conservés" }),
   ).toBeDefined();
   expect(screen.queryByText(/ctrace n’a produit aucun rapport/)).toBeNull();
+});
+
+it("reveals local and organization history in independent batches of ten", async () => {
+  const jobs = Array.from(
+    { length: 23 },
+    (_, index) =>
+      ({
+        id: `job-${index + 1}`,
+        label: `Cloud entry ${index + 1}`,
+        status: "completed",
+        conclusion: "findings",
+        created_at: new Date((100 - index) * 1000).toISOString(),
+        runs: [],
+      }) as Job,
+  );
+  const localHistory: LocalRun[] = Array.from({ length: 12 }, (_, index) => ({
+    id: `local-${index + 1}`,
+    label: `Local entry ${index + 1}`,
+    startedAt: 100 - index,
+    files: 1,
+    exitCode: 0,
+    cancelled: false,
+    warnings: [],
+    reportAvailable: true,
+    reported: false,
+  }));
+  const showLocalRun = vi.fn();
+  const user = userEvent.setup();
+  const { select } = form(
+    null,
+    { ...cloud, jobs },
+    {
+      localHistory,
+      showLocalRun,
+    },
+  );
+  const local = () => screen.getAllByRole("button", { name: /Local entry/ });
+  const organization = () =>
+    screen.getAllByRole("button", { name: /Cloud entry/ });
+  const more = () => screen.queryAllByRole("button", { name: "Afficher plus" });
+
+  expect(local()).toHaveLength(10);
+  expect(organization()).toHaveLength(10);
+  expect(local()[0].textContent).toContain("Local entry 1");
+  expect(organization()[0].textContent).toContain("Cloud entry 1");
+  expect(local()[0].querySelector(".outcome-badge.success")?.textContent).toBe(
+    "Terminée",
+  );
+  expect(
+    organization()[0].querySelector(".outcome-badge.findings")?.textContent,
+  ).toBe("Problèmes détectés");
+
+  more()[0].focus();
+  await user.keyboard("{Enter}");
+  expect(local()).toHaveLength(12);
+  expect(organization()).toHaveLength(10);
+  expect(document.activeElement).toBe(local()[10]);
+  await user.keyboard("{Enter}");
+  expect(showLocalRun).toHaveBeenCalledWith(localHistory[10]);
+
+  await user.click(more()[0]);
+  expect(organization()).toHaveLength(20);
+  expect(document.activeElement).toBe(organization()[10]);
+  await user.click(more()[0]);
+  expect(organization()).toHaveLength(23);
+  expect(more()).toHaveLength(0);
+  expect(document.activeElement).toBe(organization()[20]);
+  await user.keyboard("{Enter}");
+  expect(select).toHaveBeenCalledWith(jobs[20]);
+
+  const filter = screen.getByRole("textbox", { name: "Filtrer par dépôt" });
+  await user.type(filter, "Cloud entry 23");
+  expect(organization()).toHaveLength(1);
+  expect(organization()[0].textContent).toContain("Cloud entry 23");
+  await user.clear(filter);
+  expect(organization()).toHaveLength(10);
+  expect(local()).toHaveLength(12);
 });
 
 it("distinguishes filtered-empty cloud history and recovers when clearing filters", async () => {

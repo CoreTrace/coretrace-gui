@@ -1,4 +1,5 @@
 use crate::analysis::{adopt_analyser, AnalysisState};
+use crate::upload_ignore::UploadIgnore;
 use crate::workspace::{activate, root, Workspace, WorkspaceState};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,8 @@ pub struct Settings {
     pub workspaces: Vec<PathBuf>,
     /// Recent local runs, by folder, newest first.
     pub local_runs: HashMap<String, Vec<LocalRun>>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    cloud_upload_ignore_rules: String,
     report_storage_version: u8,
     /// Full run artifacts to remove after their history rows have been committed away.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -438,6 +441,20 @@ fn read_session(app: &tauri::AppHandle) -> Result<Settings, String> {
     read_settings(&path)
 }
 
+#[tauri::command]
+pub fn cloud_upload_ignore_rules(app: tauri::AppHandle) -> Result<String, String> {
+    Ok(read_session(&app)?.cloud_upload_ignore_rules)
+}
+
+#[tauri::command]
+pub fn save_cloud_upload_ignore_rules(app: tauri::AppHandle, rules: String) -> Result<(), String> {
+    UploadIgnore::parse(&rules)?;
+    try_update(&app, |_, settings| {
+        settings.cloud_upload_ignore_rules = rules;
+        Ok(Vec::new())
+    })
+}
+
 pub(crate) fn try_update(
     app: &tauri::AppHandle,
     change: impl FnOnce(&Path, &mut Settings) -> Result<Vec<PathBuf>, String>,
@@ -549,6 +566,26 @@ pub fn open_notices(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_rules_default_to_empty_and_survive_session_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let mut settings = read_settings(&path).unwrap();
+        assert!(settings.cloud_upload_ignore_rules.is_empty());
+
+        let rules = "docs/\n**/*.png";
+        settings.cloud_upload_ignore_rules = rules.into();
+        save_settings(&path, &settings).unwrap();
+        let mut restored = read_settings(&path).unwrap();
+        restored.workspaces.push(PathBuf::from("a"));
+        save_settings(&path, &restored).unwrap();
+        assert_eq!(
+            read_settings(&path).unwrap().cloud_upload_ignore_rules,
+            rules
+        );
+    }
 
     #[test]
     fn concurrent_sessions_preserve_each_index_update() {

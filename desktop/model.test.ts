@@ -310,3 +310,39 @@ it("keeps a file-only finding separate from a reported line one", () => {
   };
   expect(parseFindings(JSON.stringify(sarif))[0].line).toBeUndefined();
 });
+
+it("preserves valid SARIF ranges and drops malformed columns", () => {
+  const result = (region: object) => ({
+    message: { text: "finding" },
+    locations: [
+      { physicalLocation: { artifactLocation: { uri: "a.c" }, region } },
+    ],
+  });
+  const findings = parseFindings(
+    JSON.stringify({
+      runs: [
+        {
+          results: [
+            result({ startLine: 1, startColumn: 2, endLine: 3, endColumn: 4 }),
+            result({
+              startLine: 1,
+              startColumn: 0,
+              endLine: -1,
+              endColumn: 2.5,
+            }),
+          ],
+        },
+      ],
+    }),
+  );
+  expect(findings[0]).toMatchObject({
+    line: 1,
+    startColumn: 2,
+    endLine: 3,
+    endColumn: 4,
+  });
+  expect(findings[1]).toMatchObject({ line: 1 });
+  expect(findings[1]).not.toHaveProperty("startColumn");
+  expect(findings[1]).not.toHaveProperty("endLine");
+  expect(findings[1]).not.toHaveProperty("endColumn");
+});

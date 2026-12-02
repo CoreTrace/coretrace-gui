@@ -1,3 +1,4 @@
+import { displayPath } from "../pathLabels";
 import { language, msg } from "../i18n";
 import {
   ArrowRight,
@@ -10,15 +11,8 @@ import {
 } from "lucide-react";
 import type { CloudModel, ResourceState } from "../useCloud";
 import type { Job, LocalRun, Page, Workspace } from "../types";
-import {
-  accessLabel,
-  billed,
-  date,
-  number,
-  outcome,
-  roleLabel,
-  usage,
-} from "../model";
+import { JobOutcomeBadge, LocalOutcomeBadge } from "./RunOutcome";
+import { accessLabel, billed, date, number, roleLabel, usage } from "../model";
 
 export function CloudResourceNotice({
   state,
@@ -126,9 +120,7 @@ export function JobRows({
               · {date(job.created_at)}
             </span>
           </div>
-          <span className={`badge ${job.conclusion ?? job.status}`}>
-            {outcome(job)}
-          </span>
+          <JobOutcomeBadge job={job} />
           <span className="cost">{number(billed(job))} CTU</span>
           <ArrowRight size={15} />
         </button>
@@ -314,7 +306,7 @@ export function Dashboard({
               {msg("Reprendre ")}
               {workspace.name}
             </strong>
-            <span className="muted small">{workspace.path}</span>
+            <span className="muted small">{displayPath(workspace.path)}</span>
           </div>
           <ArrowRight size={18} />
         </button>
@@ -348,10 +340,11 @@ export function Dashboard({
                 className="job-row"
                 onClick={() => openLocalRun(run)}
               >
-                <strong>{run.label}</strong>
+                <strong>{displayPath(run.label)}</strong>
                 <span>
                   {date(new Date(run.startedAt * 1000).toISOString())}
                 </span>
+                <LocalOutcomeBadge run={run} />
               </button>
             ))}
           </div>

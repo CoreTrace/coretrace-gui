@@ -41,8 +41,33 @@ const analyserDetails = new Map([
 export function translateError(text: string): string {
   const locale = language();
   const trimmed = text.trim();
+  const archiveLimit = "Cloud folder upload exceeds the size limit.";
+  if (
+    trimmed === archiveLimit ||
+    (trimmed.endsWith(": " + archiveLimit) && trimmed.startsWith("Cannot add "))
+  ) {
+    const guidance = msg(
+      "Le dossier dépasse la limite d’envoi. Excluez des fichiers ou des dossiers dans Paramètres → Envoi de dossiers vers le cloud, puis réessayez.",
+    );
+    const path =
+      trimmed === archiveLimit
+        ? ""
+        : trimmed.slice("Cannot add ".length, -(archiveLimit.length + 2));
+    return path ? guidance + " " + msg("Fichier : {0}", path) : guidance;
+  }
   const analyserMessage = analyserAliases.get(trimmed);
   if (analyserMessage) return msg(analyserMessage);
+  const ignoreRule = /^Invalid cloud upload ignore rule on line (\d+)\.$/.exec(
+    trimmed,
+  );
+  if (ignoreRule)
+    return msg(
+      "Règle d’exclusion d’envoi invalide à la ligne {0}.",
+      ignoreRule[1],
+    );
+  if (trimmed === "Cannot compile cloud upload ignore rules.") {
+    return msg("Impossible de compiler les règles d’exclusion d’envoi.");
+  }
   const target =
     /^No official ctrace package for ([\w-]+)\. Choose a compatible installed executable in Settings\.$/.exec(
       trimmed,

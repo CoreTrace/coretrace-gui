@@ -1,3 +1,4 @@
+import { displayPath } from "./pathLabels";
 import { language, msg } from "./i18n";
 import type { Job, Limits } from "./types";
 
@@ -73,13 +74,10 @@ export function workspaceRelativePath(value: string, root: string): string {
       );
     path = uri.pathname.replace(/^\/([a-z]:)/i, "$1");
   }
-  path = decodeURIComponent(path).replaceAll("\\", "/");
-  const base = root
-    .replace(/^\\\\\?\\/, "")
-    .replaceAll("\\", "/")
-    .replace(/\/$/, "");
+  path = displayPath(decodeURIComponent(path)).replaceAll("\\", "/");
+  const base = displayPath(root).replaceAll("\\", "/").replace(/\/$/, "");
   if (path.startsWith("/") || /^[a-z]:/i.test(path)) {
-    const windows = /^[a-z]:/i.test(base);
+    const windows = /^[a-z]:/i.test(base) || base.startsWith("//");
     const match = windows ? path.toLowerCase() : path;
     const prefix = (windows ? base.toLowerCase() : base) + "/";
     if (!match.startsWith(prefix))

@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { Dashboard } from "./Dashboard";
+import { Dashboard, JobRows } from "./Dashboard";
 import type { CloudModel } from "../useCloud";
 import type { Job, Workspace } from "../types";
 
@@ -314,9 +314,45 @@ it("shows a recent offline run without cloud-history empty messaging", async () 
   expect(
     screen.queryByRole("heading", { name: "Analyses récentes" }),
   ).toBeNull();
+  expect(screen.getByText("Terminée").classList.contains("success")).toBe(true);
   await userEvent.click(screen.getByRole("button", { name: /src\/engine\.c/ }));
   expect(openLocalRun).toHaveBeenCalledWith(run);
 });
+
+it.each([
+  ["completed", "clean", "Aucun problème", "success"],
+  ["completed", "findings", "Problèmes détectés", "findings"],
+  ["completed", "partial", "Partiellement analysé", "warning"],
+  ["completed", "capped", "Plafond atteint", "warning"],
+  ["completed", "failed", "Échec", "failure"],
+  ["rejected", undefined, "Refusée", "failure"],
+  ["cancelled", undefined, "Annulée", "cancelled"],
+  ["queued", undefined, "En attente", "pending"],
+  ["awaiting_confirmation", undefined, "À confirmer", "pending"],
+  ["running", undefined, "En cours", "active"],
+  ["preparing_input", undefined, "Préparation des sources", "active"],
+  ["quoting", undefined, "Estimation du coût", "active"],
+  ["finalizing", undefined, "Finalisation", "active"],
+])(
+  "renders the %s/%s history outcome with its text and tone",
+  (status, conclusion, label, tone) => {
+    const job = {
+      id: "job",
+      label: "Analysis entry",
+      created_at: "2026-09-01T10:00:00Z",
+      status,
+      conclusion,
+      runs: [],
+    } as Job;
+    render(<JobRows jobs={[job]} select={vi.fn()} />);
+    const badge = screen.getByText(label);
+    expect(badge.classList.contains("outcome-badge")).toBe(true);
+    expect(badge.classList.contains(tone)).toBe(true);
+    expect(
+      screen.getByRole("button", { name: new RegExp(label) }),
+    ).toBeTruthy();
+  },
+);
 
 it("shows separate quota and history states with scoped retry", async () => {
   const refresh = vi.fn();

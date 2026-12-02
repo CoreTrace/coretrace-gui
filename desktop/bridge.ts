@@ -118,13 +118,17 @@ export const desktop = {
   analysisOptions: () => call<AnalysisOptions>("analysis_options"),
   chooseAnalysisFile: (kind: keyof AnalysisOptions, clear = false) =>
     call<AnalysisOptions>("choose_analysis_file", { kind, clear }),
-  /** Recent local runs of the open folder, newest first. */
+  workspaceRepositoryOrigin: (workspaceId: string) =>
+    call<[string, string] | null>("workspace_repository_origin", {
+      workspaceId,
+    }),
   verifyFindingSource: (
     workspaceId: string,
     path: string,
     repository: string,
     host: string,
     commit: string,
+    allowOtherHead?: boolean,
   ) =>
     call<Document>("verify_finding_source", {
       workspaceId,
@@ -132,6 +136,24 @@ export const desktop = {
       repository,
       host,
       commit,
+      ...(allowOtherHead ? { allowOtherHead } : {}),
+    }),
+  workspaceDiagnosticUploads: (workspaceId: string) =>
+    call<{ id: string; org: string; startedAt: number }[]>(
+      "workspace_diagnostic_uploads",
+      { workspaceId },
+    ),
+  verifyDiagnosticFile: (
+    workspaceId: string,
+    runId: string,
+    path: string,
+    revision: string,
+  ) =>
+    call<boolean>("verify_diagnostic_file", {
+      workspaceId,
+      runId,
+      path,
+      revision,
     }),
   localHistory: (workspaceId: string) =>
     call<LocalRun[]>("local_history", { workspaceId }),
@@ -223,6 +245,9 @@ export const desktop = {
     call<void>("open_account", { page }),
   /** Opens the bundled third-party licence texts in the system viewer. */
   openNotices: () => call<void>("open_notices"),
+  cloudUploadIgnoreRules: () => call<string>("cloud_upload_ignore_rules"),
+  saveCloudUploadIgnoreRules: (rules: string) =>
+    call<void>("save_cloud_upload_ignore_rules", { rules }),
 };
 export function errorMessage(error: unknown): string {
   return translateError(error instanceof Error ? error.message : String(error));

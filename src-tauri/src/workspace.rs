@@ -8,7 +8,7 @@ use std::{
 };
 use tauri_plugin_dialog::DialogExt;
 
-const MAX_FILE: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
@@ -216,8 +216,14 @@ fn read(path: &Path) -> Result<Document, String> {
     let revision = format!("{:x}", Sha256::digest(content.as_bytes()));
     Ok(Document { content, revision })
 }
+
+pub(crate) fn document_revision(path: &Path) -> Option<String> {
+    read(path).ok().map(|document| document.revision)
+}
 async fn git_read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = tokio::process::Command::new("git");
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
     command.current_dir(root).args(args).kill_on_drop(true);
     let output = tokio::time::timeout(std::time::Duration::from_secs(5), command.output())
         .await
@@ -249,6 +255,25 @@ fn git_origin(value: &str) -> Option<(String, String)> {
     ))
 }
 
+/// Return only the provider and repository name. An origin URL may contain credentials.
+#[tauri::command]
+pub async fn workspace_repository_origin(
+    state: tauri::State<'_, WorkspaceState>,
+    workspace_id: String,
+) -> Result<Option<(String, String)>, String> {
+    let folder = root(&state, &workspace_id)?;
+    let Ok(prefix) = git_read(&folder, &["rev-parse", "--show-prefix"]).await else {
+        return Ok(None);
+    };
+    if !String::from_utf8_lossy(&prefix).trim().is_empty() {
+        return Ok(None);
+    }
+    let Ok(remote) = git_read(&folder, &["config", "--get", "remote.origin.url"]).await else {
+        return Ok(None);
+    };
+    Ok(git_origin(String::from_utf8_lossy(&remote).trim()))
+}
+
 #[tauri::command]
 pub async fn verify_finding_source(
     state: tauri::State<'_, WorkspaceState>,
@@ -257,11 +282,21 @@ pub async fn verify_finding_source(
     repository: String,
     host: String,
     commit: String,
+    allow_other_head: Option<bool>,
 ) -> Result<Document, String> {
     let folder = root(&state, &workspace_id)?;
-    verify_revision(&folder, &path, &repository, &host, &commit).await
+    verify_revision_with_head(
+        &folder,
+        &path,
+        &repository,
+        &host,
+        &commit,
+        !allow_other_head.unwrap_or(false),
+    )
+    .await
 }
 
+#[cfg(test)]
 async fn verify_revision(
     root: &Path,
     path: &str,
@@ -269,10 +304,21 @@ async fn verify_revision(
     host: &str,
     commit: &str,
 ) -> Result<Document, String> {
+    verify_revision_with_head(root, path, repository, host, commit, true).await
+}
+
+async fn verify_revision_with_head(
+    root: &Path,
+    path: &str,
+    repository: &str,
+    host: &str,
+    commit: &str,
+    require_head: bool,
+) -> Result<Document, String> {
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("La plateforme n’a pas indiqué le commit analysé.".into());
     }
-    let document = read(&resolve(root, path)?)?;
+    let file = resolve(root, path)?;
     let prefix = git_read(root, &["rev-parse", "--show-prefix"]).await?;
     if !String::from_utf8_lossy(&prefix).trim().is_empty() {
         return Err("Ouvrez la racine du dépôt analysé.".into());
@@ -289,10 +335,10 @@ async fn verify_revision(
     }) {
         return Err("Ce dossier ne correspond pas au dépôt analysé.".into());
     }
-    let head = git_read(root, &["rev-parse", "HEAD"]).await?;
-    if !String::from_utf8_lossy(&head)
-        .trim()
-        .eq_ignore_ascii_case(commit)
+    if require_head
+        && !String::from_utf8_lossy(&git_read(root, &["rev-parse", "HEAD"]).await?)
+            .trim()
+            .eq_ignore_ascii_case(commit)
     {
         return Err("Ce dossier n’est pas positionné sur le commit analysé.".into());
     }
@@ -309,6 +355,7 @@ async fn verify_revision(
     let content = git_read(root, &["cat-file", "blob", &source]).await?;
     let content =
         String::from_utf8(content).map_err(|_| "Le fichier analysé n’est pas du texte UTF-8.")?;
+    let document = read(&file)?;
     if document.content.replace("\r\n", "\n") != content.replace("\r\n", "\n") {
         return Err("Le fichier local diffère de la version analysée.".into());
     }

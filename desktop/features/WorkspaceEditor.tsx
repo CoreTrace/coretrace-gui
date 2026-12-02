@@ -15,6 +15,7 @@ import "monaco-editor/esm/vs/basic-languages/monaco.contribution";
 import { isMakefile } from "./makefile";
 // editor.api ships no features: without this Ctrl+F opens nothing.
 import "monaco-editor/esm/vs/editor/contrib/find/browser/findController";
+import "monaco-editor/esm/vs/editor/contrib/hover/browser/hoverContribution";
 import "monaco-editor/esm/vs/editor/contrib/toggleTabFocusMode/browser/toggleTabFocusMode";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import {
@@ -30,13 +31,59 @@ import {
   X,
 } from "lucide-react";
 import { desktop, errorMessage } from "../bridge";
-import { pathLabel, workspaceLabel } from "../pathLabels";
+import { displayPath, pathLabel, workspaceLabel } from "../pathLabels";
 import { isLocalSource } from "../launch";
+import { workspaceRelativePath } from "../model";
 import { Dialog, useConfirm } from "../components/Dialog";
-import type { Document, Workspace } from "../types";
+import type {
+  Document,
+  Finding,
+  Workspace,
+  WorkspaceDiagnostics,
+} from "../types";
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 loader.config({ monaco });
+const diagnosticOwner = "coretrace";
+
+function findingMarkers(model: monaco.editor.ITextModel, findings: Finding[]) {
+  return findings.flatMap<monaco.editor.IMarkerData>((finding) => {
+    const line = finding.line;
+    if (!line || line > model.getLineCount()) return [];
+    const endLine = Math.max(
+      line,
+      Math.min(model.getLineCount(), finding.endLine ?? line),
+    );
+    const maxStart = model.getLineMaxColumn(line);
+    const maxEnd = model.getLineMaxColumn(endLine);
+    const startColumn = Math.min(
+      finding.startColumn ?? (model.getLineFirstNonWhitespaceColumn(line) || 1),
+      maxStart,
+    );
+    const endColumn = Math.min(finding.endColumn ?? maxEnd, maxEnd);
+    const empty = line === endLine && endColumn <= startColumn;
+    return [
+      {
+        startLineNumber: line,
+        endLineNumber: endLine,
+        startColumn:
+          empty && startColumn === maxStart
+            ? Math.max(1, maxStart - 1)
+            : startColumn,
+        endColumn: empty ? Math.min(startColumn + 1, maxEnd) : endColumn,
+        message: finding.message,
+        code: finding.rule || undefined,
+        source: finding.tool || "CoreTrace",
+        severity:
+          finding.level === "error" || finding.level === "critical"
+            ? monaco.MarkerSeverity.Error
+            : finding.level === "warning"
+              ? monaco.MarkerSeverity.Warning
+              : monaco.MarkerSeverity.Info,
+      },
+    ];
+  });
+}
 interface Tab extends Document {
   path: string;
   dirty: boolean;
@@ -62,6 +109,7 @@ interface Props {
   /** Reports which files are open, so returning to this folder finds them. */
   tabsChanged?: (paths: string[], active: string) => void;
   busy: boolean;
+  diagnostics?: WorkspaceDiagnostics;
   notify: (message: string) => void;
 }
 const languageByExtension: Record<string, string> = {
@@ -343,6 +391,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       dirtyChanged,
       run,
       busy,
+      diagnostics,
       notify,
       restore,
       tabsChanged,
@@ -431,6 +480,8 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     );
     const rootRef = useRef<HTMLDivElement>(null);
     const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+    const [editorModel, setEditorModel] =
+      useState<monaco.editor.ITextModel | null>(null);
     const listeners = useRef<monaco.IDisposable[]>([]);
     const disposeListeners = () => {
       for (const listener of listeners.current) listener.dispose();
@@ -440,6 +491,110 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     const pendingLine = useRef<number | null>(null);
     const confirm = useConfirm();
     const tab = tabs.find((t) => t.path === active);
+    const windowsPaths = /^(?:\\\\|[a-z]:)/i.test(workspace.path);
+    const findingPathKey = (path: string) =>
+      windowsPaths ? path.toLowerCase() : path;
+    const findingsByPath = useMemo(() => {
+      const byPath = new Map<string, Finding[]>();
+      for (const finding of diagnostics?.findings ?? []) {
+        if (!finding.line) continue;
+        try {
+          const path = findingPathKey(
+            workspaceRelativePath(finding.path, workspace.path),
+          );
+          const findings = byPath.get(path);
+          if (findings) findings.push(finding);
+          else byPath.set(path, [finding]);
+        } catch {
+          // A report may mention files outside the workspace.
+        }
+      }
+      return byPath;
+    }, [diagnostics, workspace.path]);
+    const [diagnosticRefresh, refreshDiagnostics] = useState(0);
+    useEffect(() => {
+      if (!visible || !diagnostics) return;
+      const refresh = () => refreshDiagnostics((value) => value + 1);
+      const visibility = () => {
+        if (document.visibilityState === "visible") refresh();
+      };
+      window.addEventListener("focus", refresh);
+      document.addEventListener("visibilitychange", visibility);
+      return () => {
+        window.removeEventListener("focus", refresh);
+        document.removeEventListener("visibilitychange", visibility);
+      };
+    }, [visible, diagnostics]);
+    useLayoutEffect(() => {
+      const findings = findingsByPath.get(findingPathKey(active));
+      if (
+        !visible ||
+        !tab ||
+        tab.dirty ||
+        tab.conflict ||
+        !editorModel ||
+        editorModel !== getModel(active) ||
+        !diagnostics ||
+        !findings?.length
+      )
+        return;
+      if (
+        editorModel.getValue().replaceAll("\r\n", "\n") !==
+        tab.content.replaceAll("\r\n", "\n")
+      )
+        return;
+      const version = editorModel.getAlternativeVersionId();
+      const { scm } = diagnostics;
+      const verification = scm
+        ? desktop
+            .verifyFindingSource(
+              workspace.id,
+              active,
+              scm.repository,
+              scm.host,
+              scm.commit,
+              true,
+            )
+            .then((source) => source.revision === tab.revision)
+        : desktop.verifyDiagnosticFile(
+            workspace.id,
+            diagnostics.runId,
+            active,
+            tab.revision,
+          );
+      let current = true;
+      void verification
+        .then((verified) => {
+          if (
+            current &&
+            verified &&
+            !editorModel.isDisposed() &&
+            editor.current?.getModel() === editorModel &&
+            editorModel.getAlternativeVersionId() === version
+          ) {
+            monaco.editor.setModelMarkers(
+              editorModel,
+              diagnosticOwner,
+              findingMarkers(editorModel, findings),
+            );
+          }
+        })
+        .catch(() => {});
+      return () => {
+        current = false;
+        if (!editorModel.isDisposed())
+          monaco.editor.setModelMarkers(editorModel, diagnosticOwner, []);
+      };
+    }, [
+      visible,
+      tab,
+      active,
+      editorModel,
+      diagnostics,
+      findingsByPath,
+      refresh,
+      diagnosticRefresh,
+    ]);
     const dirty = tabs.some((t) => t.dirty);
     const alive = useRef(true);
     useEffect(() => {
@@ -781,6 +936,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       const checkpoint = () => {
         const path = activePath.current;
         const model = instance.getModel();
+        setEditorModel(model);
         if (
           path &&
           model &&
@@ -799,6 +955,8 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
           if (!model || !path || model !== getModel(path)) return;
           const dirty =
             model.getAlternativeVersionId() !== savedVersions.current.get(path);
+          if (dirty && dirty !== dirtyPaths.current.has(path))
+            monaco.editor.setModelMarkers(model, diagnosticOwner, []);
           if (dirty === dirtyPaths.current.has(path)) return;
           if (dirty) dirtyPaths.current.add(path);
           else dirtyPaths.current.delete(path);
@@ -903,7 +1061,10 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                       aria-current={w.id === workspace.id ? "true" : undefined}
                     >
                       <FolderOpen size={14} />
-                      <span className="explorer-name" title={w.path}>
+                      <span
+                        className="explorer-name"
+                        title={displayPath(w.path)}
+                      >
                         {workspaceLabel(w, roots)}
                       </span>
                       {w.id === workspace.id && (
@@ -1097,7 +1258,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                   "Choisissez un fichier dans l’explorateur, ou Ctrl+P pour le nommer.",
                 )}
               </p>
-              <span className="small muted">{workspace.path}</span>
+              <span className="small muted">{displayPath(workspace.path)}</span>
             </div>
           )}
         </section>

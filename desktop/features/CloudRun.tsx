@@ -1,3 +1,4 @@
+import { errorMessage } from "../bridge";
 import { msg } from "../i18n";
 import { QuoteDecision } from "../components/QuoteDecision";
 import { CircleCheck, CloudUpload, Loader2, XCircle } from "lucide-react";
@@ -106,7 +107,9 @@ export function CloudRun({
       )}
       {(phase.phase === "failed" || phase.phase === "rejected") && (
         <p role="alert" className="error">
-          {phase.phase === "failed" ? phase.reason : describe(phase)}
+          {phase.phase === "failed"
+            ? errorMessage(phase.reason)
+            : describe(phase)}
           {retryLocally && (
             <button onClick={retryLocally}>
               {msg("Réessayer sur cette machine")}

@@ -1,3 +1,4 @@
+import { displayPath } from "../pathLabels";
 import { msg } from "../i18n";
 import { planFor } from "../cloudTools";
 import { useEffect, useId, useRef, useState } from "react";
@@ -262,7 +263,7 @@ export function AnalysisLaunch({
       <dl className="launch-target">
         <div>
           <dt>{msg("Projet")}</dt>
-          <dd className="path-value">{launch.workspace.path}</dd>
+          <dd className="path-value">{displayPath(launch.workspace.path)}</dd>
         </div>
         <div>
           <dt>{msg("Périmètre")}</dt>

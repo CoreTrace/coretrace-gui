@@ -1,3 +1,4 @@
+import { displayPath } from "../pathLabels";
 import { msg } from "../i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CloudRun } from "./CloudRun";
@@ -28,6 +29,8 @@ import type {
   Workspace,
 } from "../types";
 import { CloudResourceNotice, JobHistory } from "./Dashboard";
+import { HistoryRows } from "./HistoryRows";
+import { LocalOutcomeBadge } from "./RunOutcome";
 import { ReportCache } from "../reportCache";
 import { ReportParser } from "../reportParser";
 import { ReportDialog } from "./ReportDialog";
@@ -431,12 +434,12 @@ export function Findings({
                         }}
                       >
                         <FileCode2 size={13} />
-                        {f.path}:{f.line}
+                        {displayPath(f.path)}:{f.line}
                       </button>
                     ) : (
                       <strong>
                         {f.path
-                          ? msg("{0} · Ligne non indiquée", f.path)
+                          ? msg("{0} · Ligne non indiquée", displayPath(f.path))
                           : msg("Sans emplacement")}
                       </strong>
                     )}
@@ -449,7 +452,7 @@ export function Findings({
                   {preview && selected === key && filters.preview && (
                     <section
                       className="finding-source"
-                      aria-label={msg("Source de {0}", f.path)}
+                      aria-label={msg("Source de {0}", displayPath(f.path))}
                     >
                       {filters.preview.kind === "loading" ? (
                         <p role="status">{msg("Vérification de la source…")}</p>
@@ -970,6 +973,14 @@ export function Analyses({
     }
   };
   const [status, setStatus] = useState("");
+  const filteredJobs = cloud.jobs.filter(
+    (job) =>
+      (job.source?.repo_full_name ?? job.label ?? "")
+        .toLowerCase()
+        .includes(filter.toLowerCase()) &&
+      (!status ||
+        (status === "running" ? !terminal(job) : job.status === status)),
+  );
   const confirm = useConfirm();
   const [reporting, setReporting] = useState(false);
   const views = useRef<Map<string, FindingsView>>(new Map());
@@ -1148,7 +1159,7 @@ export function Analyses({
             <section className="panel">
               <h2>
                 {msg("Analyse sur cette machine ·")}{" "}
-                {activity.path ?? activity.workspace.name}
+                {displayPath(activity.path ?? activity.workspace.name)}
               </h2>
               {localRunning ? (
                 <>
@@ -1331,7 +1342,7 @@ export function Analyses({
               </div>
               {activity && (
                 <p className="muted">
-                  {activity.path ?? activity.workspace.name}
+                  {displayPath(activity.path ?? activity.workspace.name)}
                 </p>
               )}
               {local.historical && (
@@ -1485,40 +1496,34 @@ export function Analyses({
                     : msg("{0} analyse locale", localHistory.length)}
                 </span>
               </div>
-              <div className="job-rows">
-                {localHistory.map((run) => (
-                  <button
-                    className="job-row"
-                    key={run.id}
-                    onClick={() => showLocalRun(run)}
-                  >
-                    <div className="job-symbol">
-                      <FileCode2 size={17} />
-                    </div>
-                    <div className="grow">
-                      <strong>{run.label}</strong>
-                      <span className="muted small">
-                        {run.files}
-                        {msg(" fichier")}
-                        {run.files > 1 ? "s" : ""} ·{" "}
-                        {date(new Date(run.startedAt * 1000).toISOString())}
-                      </span>
-                    </div>
-                    <span
-                      className={`badge ${run.cancelled ? "cancelled" : run.warnings.length ? "warning" : run.exitCode === 0 ? "clean" : "failed"}`}
-                    >
-                      {run.cancelled
-                        ? msg("Annulée")
-                        : run.warnings.length
-                          ? msg("Avertissements")
-                          : run.exitCode === 0
-                            ? msg("Terminée")
-                            : msg("Échouée")}
-                    </span>
-                    <span className="badge">local</span>
-                  </button>
-                ))}
-              </div>
+              <HistoryRows key={workspaceId} rows={localHistory}>
+                {(runs) => (
+                  <div className="job-rows">
+                    {runs.map((run) => (
+                      <button
+                        className="job-row"
+                        key={run.id}
+                        onClick={() => showLocalRun(run)}
+                      >
+                        <div className="job-symbol">
+                          <FileCode2 size={17} />
+                        </div>
+                        <div className="grow">
+                          <strong>{displayPath(run.label)}</strong>
+                          <span className="muted small">
+                            {run.files}
+                            {msg(" fichier")}
+                            {run.files > 1 ? "s" : ""} ·{" "}
+                            {date(new Date(run.startedAt * 1000).toISOString())}
+                          </span>
+                        </div>
+                        <LocalOutcomeBadge run={run} />
+                        <span className="badge">local</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </HistoryRows>
             </>
           )}
           {cloud.me && cloud.org && (
@@ -1545,28 +1550,26 @@ export function Analyses({
                   </select>
                 </div>
               </div>
-              <JobHistory
-                cloud={cloud}
-                jobs={cloud.jobs.filter(
-                  (job) =>
-                    (job.source?.repo_full_name ?? job.label ?? "")
-                      .toLowerCase()
-                      .includes(filter.toLowerCase()) &&
-                    (!status ||
-                      (status === "running"
-                        ? !terminal(job)
-                        : job.status === status)),
+              <HistoryRows
+                key={JSON.stringify([reportScope, filter, status])}
+                rows={filteredJobs}
+              >
+                {(jobs) => (
+                  <JobHistory
+                    cloud={cloud}
+                    jobs={jobs}
+                    select={select}
+                    clearFilter={
+                      filter || status
+                        ? () => {
+                            setFilter("");
+                            setStatus("");
+                          }
+                        : undefined
+                    }
+                  />
                 )}
-                select={select}
-                clearFilter={
-                  filter || status
-                    ? () => {
-                        setFilter("");
-                        setStatus("");
-                      }
-                    : undefined
-                }
-              />
+              </HistoryRows>
             </>
           )}
           {cloud.me && cloud.org && (

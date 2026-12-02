@@ -33,7 +33,7 @@ import { DesktopUpdate } from "./components/DesktopUpdate";
 import { describeLocalRun } from "./localRunStatus";
 import { Dialog, useConfirm } from "./components/Dialog";
 import { describeToolIssue, prepareCoverage } from "./components/ToolCoverage";
-import { workspaceLabel } from "./pathLabels";
+import { displayPath, workspaceLabel } from "./pathLabels";
 import { isLocalSource } from "./launch";
 import {
   AnalysisLaunch,
@@ -47,6 +47,7 @@ import { Repositories } from "./features/Repositories";
 import { Analyses } from "./features/Analyses";
 import { Settings } from "./features/Settings";
 import type { EditorHandle } from "./features/WorkspaceEditor";
+import { useWorkspaceDiagnostics } from "./useWorkspaceDiagnostics";
 import { useCloud } from "./useCloud";
 import { workspaceRelativePath } from "./model";
 import type {
@@ -395,6 +396,21 @@ export default function App() {
     },
   });
   const cloudPhase = cloudRun.phase.phase;
+  const latestLocalRun = localHistory.find((run) => !run.cancelled);
+  const editorDiagnostics = useWorkspaceDiagnostics(
+    workspace && (page === "workspace" || visited.has(workspace.id))
+      ? workspace.id
+      : undefined,
+    latestLocalRun,
+    cloud.jobs,
+    cloud.org,
+    cloud.scope,
+    cloudRun.phase.phase === "done" ? cloudRun.phase.job : undefined,
+    localReport?.workspace.id === workspace?.id &&
+      local?.runId === latestLocalRun?.id
+      ? local?.report
+      : undefined,
+  );
   const confirm = useConfirm();
   const quote = cloudRun.phase.phase === "quoted" ? cloudRun.phase : undefined;
   useEffect(() => {
@@ -1138,7 +1154,7 @@ export default function App() {
                   <select
                     aria-label={msg("Dossier actif")}
                     className="folder-picker"
-                    title={workspace.path}
+                    title={displayPath(workspace.path)}
                     value={workspace.id}
                     onChange={(e) => void switchTo(e.target.value)}
                   >
@@ -1415,6 +1431,11 @@ export default function App() {
                         ).then(pending.resolve, pending.reject);
                       }}
                       workspace={folder}
+                      diagnostics={
+                        workspace?.id === folder.id
+                          ? editorDiagnostics
+                          : undefined
+                      }
                       workspaces={workspaces}
                       visible={
                         page === "workspace" && folder.id === workspace?.id

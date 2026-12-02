@@ -1,4 +1,12 @@
 {
+  "Envoi de dossiers vers le cloud": "Cloud folder uploads",
+  "Les règles s’appliquent aux futurs envois de dossiers depuis CoreTrace Desktop, pour tous les projets.": "These rules apply to future folder uploads from CoreTrace Desktop across all projects.",
+  "Fichiers et dossiers à ignorer": "Files and folders to ignore",
+  "Saisissez un chemin relatif à la racine du dossier sélectionné par ligne. Ajoutez / pour exclure tout un dossier. Les motifs comme **/*.png et les séparateurs Windows sont acceptés.": "Enter one path per line, relative to the selected folder. Add / to exclude an entire folder. Patterns such as **/*.png and Windows path separators are supported.",
+  "Enregistrer les règles": "Save rules",
+  "Règles enregistrées.": "Rules saved.",
+  "Règle d’exclusion d’envoi invalide à la ligne {0}.": "Invalid cloud upload ignore rule on line {0}.",
+  "Impossible de compiler les règles d’exclusion d’envoi.": "Cannot compile cloud upload ignore rules.",
   "Accueil": "Home",
   "Analyses": "Analyses",
   "Dépôts": "Repositories",
@@ -87,6 +95,7 @@
   "Aucun dossier ouvert": "No folder open",
   "Ses résultats sont prêts.": "Your results are ready.",
   "Voir les résultats": "View results",
+  "Afficher plus": "Show more",
   "Fermer la notification": "Dismiss notification",
   "Fermer le message": "Dismiss message",
   "Fermeture de la session": "Closing session",
@@ -579,5 +588,7 @@
   "octets": "bytes",
   "Options locales indisponibles · ": "Local options unavailable · ",
   "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "This analyser and configuration expose no compatible stack settings.",
-  "{0} · Ligne non indiquée": "{0} · No line reported"
+  "{0} · Ligne non indiquée": "{0} · No line reported",
+  "Le dossier dépasse la limite d’envoi. Excluez des fichiers ou des dossiers dans Paramètres → Envoi de dossiers vers le cloud, puis réessayez.": "This folder exceeds the upload limit. Exclude files or folders in Settings → Cloud folder uploads and try again.",
+  "Fichier : {0}": "File: {0}"
 }

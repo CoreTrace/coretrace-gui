@@ -1,5 +1,6 @@
+use crate::diagnostics::{relative_path, remember_local, Revisions};
 use crate::local_tool_options::{capabilities, LocalToolCapabilities, LocalToolOverrides};
-use crate::workspace::{resolve, root, WorkspaceState};
+use crate::workspace::{document_revision, resolve, root, WorkspaceState};
 use serde::{de, Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -10,7 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -624,11 +625,36 @@ pub async fn analyse_local(
     options.managed_bin =
         crate::tools::managed_bin(&app, &executable, options.config.as_deref()).await;
     let started_at = crate::settings::now_unix();
+    let revision = source_fingerprint(&input);
     let mut view = run_analysis(&executable, &root, &input, &options, receiver).await?;
     let history = view.as_history(started_at, path, 1);
     view.run_id = history.id.clone();
+    let mut revisions = Revisions::new();
+    if !view.cancelled && view.report.is_some() {
+        record_revision(&mut revisions, &root, &input, revision);
+    }
+    remember_local(&app, &root, &view.run_id, &revisions);
     crate::settings::remember_local_run(&app, &root, history);
     Ok(view)
+}
+
+fn source_fingerprint(file: &Path) -> Option<(String, SystemTime)> {
+    let modified = file.metadata().ok()?.modified().ok()?;
+    let revision = document_revision(file)?;
+    (file.metadata().ok()?.modified().ok()? == modified).then_some((revision, modified))
+}
+
+fn record_revision(
+    revisions: &mut Revisions,
+    root: &Path,
+    file: &Path,
+    before: Option<(String, SystemTime)>,
+) {
+    if let Some((path, fingerprint)) = relative_path(root, file).zip(before) {
+        if source_fingerprint(file).as_ref() == Some(&fingerprint) {
+            revisions.insert(path, fingerprint.0);
+        }
+    }
 }
 
 pub(crate) async fn stop_process(child: &mut tokio::process::Child) -> Result<(), String> {
@@ -984,7 +1010,16 @@ pub async fn analyse_local_folder(
     let started_at = crate::settings::now_unix();
     let run_id = uuid::Uuid::new_v4().to_string();
     let artifacts = artifact_root(&app)?.join(&run_id);
-    let mut view = run_folder(&state, &executable, &root, &options, &artifacts).await?;
+    let mut revisions = Revisions::new();
+    let mut view = run_folder(
+        &state,
+        &executable,
+        &root,
+        &options,
+        &artifacts,
+        &mut revisions,
+    )
+    .await?;
     view.run_id = run_id;
     let label = root
         .file_name()
@@ -992,6 +1027,7 @@ pub async fn analyse_local_folder(
         .unwrap_or_default();
     let completed = view.counts.as_ref().map_or(0, |counts| counts.completed);
     let history = view.as_history(started_at, label, completed);
+    remember_local(&app, &root, &view.run_id, &revisions);
     crate::settings::remember_local_run(&app, &root, history);
     Ok(view)
 }
@@ -1002,7 +1038,9 @@ async fn run_folder(
     root: &Path,
     options: &AnalysisOptions,
     artifacts: &Path,
+    revisions: &mut Revisions,
 ) -> Result<ResultView, String> {
+    let started = SystemTime::now();
     state.publish_folder_progress(true, FolderCounts::default());
     let discovery = {
         let root = root.to_owned();
@@ -1074,6 +1112,9 @@ async fn run_folder(
             .compile_commands
             .as_deref()
             .or_else(|| index.get(file).map(PathBuf::as_path));
+        // A report for one source may also mention a different source in the
+        // folder. Exclude files touched since the first invocation could start.
+        let revision = source_fingerprint(file).filter(|(_, modified)| *modified <= started);
         let result = run_analysis_with_database(
             executable,
             root,
@@ -1117,6 +1158,9 @@ async fn run_folder(
         short_log |= append_log_preview(&mut stderr, &name, &result.stderr);
         if let Some(text) = &result.report {
             report.push(text);
+            if !result.cancelled {
+                record_revision(revisions, root, file, revision);
+            }
         }
         coverage.valid += result.coverage.valid;
         coverage.unavailable += result.coverage.unavailable;
@@ -1136,6 +1180,11 @@ async fn run_folder(
         }
     }
 
+    revisions.retain(|path, _| {
+        std::fs::metadata(root.join(path))
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| modified <= started)
+    });
     let cancelled = state.stopped.load(Ordering::Acquire);
     counts.skipped = counts.discovered - counts.completed - counts.failed;
     state.publish_folder_progress(false, counts);
@@ -1332,6 +1381,7 @@ mod tests {
             &root,
             &AnalysisOptions::default(),
             &artifacts,
+            &mut Revisions::new(),
         )
         .await
         .unwrap();
@@ -1388,6 +1438,7 @@ mod tests {
             &root,
             &AnalysisOptions::default(),
             &fixture.path().join("artifacts"),
+            &mut Revisions::new(),
         )
         .await
         .unwrap();

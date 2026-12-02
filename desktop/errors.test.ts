@@ -32,6 +32,17 @@ it("passes through what it does not know rather than hiding it", () => {
   );
 });
 
+it("translates upload-rule validation and preserves the line number", () => {
+  const reason = "Invalid cloud upload ignore rule on line 3.";
+  expect(translateError(reason)).toBe(
+    "Règle d’exclusion d’envoi invalide à la ligne 3.",
+  );
+  setLanguage("ja");
+  expect(translateError(reason)).toBe(
+    "3 行目のアップロード除外ルールが無効です。",
+  );
+});
+
 it.each([
   [
     "en",
@@ -85,3 +96,14 @@ it.each([
     ).toContain(prerequisite);
   },
 );
+
+it("points oversized uploads to exclusion settings and preserves the failing filename", () => {
+  const error = "Cloud folder upload exceeds the size limit.";
+  expect(translateError(error)).toContain("Paramètres");
+  setLanguage("en");
+  const file = "tohru-launcher/mods/mysticmod/hoyomap/icons/801.png";
+  expect(translateError("Cannot add " + file + ": " + error)).toContain(file);
+  expect(translateError("Cannot add " + file + ": " + error)).toContain(
+    "Settings",
+  );
+});

@@ -1,5 +1,7 @@
 use crate::cloud::Cloud;
+use crate::diagnostics::{self, Upload};
 use crate::pack::{pack, Packed};
+use crate::upload_ignore::UploadIgnore;
 use crate::workspace::{root, WorkspaceState};
 use chrono::{DateTime, Utc};
 use futures_util::stream;
@@ -11,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tauri::Manager;
 use tokio::{io::AsyncReadExt, sync::Notify};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -362,6 +365,12 @@ pub(crate) async fn upload(
     Err("The platform did not finish verifying the upload.".into())
 }
 
+#[derive(Default)]
+pub(crate) struct UploadOptions {
+    ignore: UploadIgnore,
+    diagnostics_directory: Option<PathBuf>,
+}
+
 /// Packs the workspace, uploads it, and creates the job. Stops at the quote:
 /// auto_confirm is never sent, so nothing is spent until the user approves.
 pub(crate) async fn start(
@@ -371,8 +380,9 @@ pub(crate) async fn start(
     org: &str,
     tools: Vec<String>,
     config: Option<ToolConfig>,
+    options: UploadOptions,
 ) -> Result<(), String> {
-    match run_until_quote(state, cloud, root, org, tools, config).await {
+    match run_until_quote(state, cloud, root, org, tools, config, options).await {
         Err(reason) if reason == "Cancelled" || state.cancelled() => {
             state.set(Phase::Cancelled {
                 spent: state.spent(),
@@ -396,6 +406,7 @@ async fn run_until_quote(
     org: &str,
     tools: Vec<String>,
     config: Option<ToolConfig>,
+    options: UploadOptions,
 ) -> Result<(), String> {
     if config.as_ref().is_some_and(|config| {
         config.config_version != 2
@@ -408,13 +419,18 @@ async fn run_until_quote(
         return Err("La configuration doit nommer une sélection explicite d’outils.".into());
     }
     state.set(Phase::Packing { files: 0, bytes: 0 });
+    let UploadOptions {
+        ignore,
+        diagnostics_directory,
+    } = options;
+    let started_at = crate::settings::now_unix();
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let pack_root = root.clone();
     let cancel = Arc::clone(&state.cancel);
     let phase = Arc::clone(&state.phase);
     let (dir, packed) = tokio::task::spawn_blocking(move || {
         let archive = dir.path().join("workspace.tar.zst");
-        let packed = pack(&pack_root, &archive, &cancel, &|files, bytes| {
+        let packed = pack(&pack_root, &archive, &cancel, &ignore, &|files, bytes| {
             *phase.lock().unwrap() = Some(Phase::Packing { files, bytes });
         })?;
         Ok::<_, String>((dir, packed))
@@ -468,6 +484,19 @@ async fn run_until_quote(
         .as_str()
         .ok_or("The platform created no job")?
         .to_owned();
+
+    if let Some(directory) = diagnostics_directory {
+        let upload = Upload {
+            id: id.clone(),
+            org: org.to_owned(),
+            started_at,
+        };
+        let revisions = packed.revisions;
+        let _ = tokio::task::spawn_blocking(move || {
+            diagnostics::remember_upload(&directory, &upload, &revisions);
+        })
+        .await;
+    }
 
     // The job is created before it is priced: the meter runs, then the job
     // parks at awaiting_confirmation carrying its quote. Reading the cost off
@@ -743,17 +772,22 @@ async fn follow_confirmed_job(
 
 #[tauri::command]
 pub async fn cloud_run_start(
+    app: tauri::AppHandle,
     cloud: tauri::State<'_, Cloud>,
     run: tauri::State<'_, RunState>,
-    workspace: tauri::State<'_, WorkspaceState>,
     workspace_id: String,
     org: String,
     tools: Vec<String>,
     config: Option<ToolConfig>,
 ) -> Result<(), String> {
-    let folder = root(&workspace, &workspace_id)?;
+    let folder = root(&app.state::<WorkspaceState>(), &workspace_id)?;
+    let ignore = UploadIgnore::parse(&crate::settings::cloud_upload_ignore_rules(app.clone())?)?;
     let running = run.begin()?;
-    let outcome = start(&run, &cloud, folder, &org, tools, config).await;
+    let options = UploadOptions {
+        ignore,
+        diagnostics_directory: diagnostics::directory(&app, &folder),
+    };
+    let outcome = start(&run, &cloud, folder, &org, tools, config, options).await;
     drop(running);
     outcome
 }
@@ -938,7 +972,14 @@ mod tests {
     fn tiny_archive() -> (tempfile::TempDir, Packed) {
         let (dir, root) = workspace();
         let out = dir.path().join("archive.tar.zst");
-        let packed = pack(&root, &out, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        let packed = pack(
+            &root,
+            &out,
+            &AtomicBool::new(false),
+            &UploadIgnore::default(),
+            &|_, _| {},
+        )
+        .unwrap();
         (dir, packed)
     }
 
@@ -965,6 +1006,7 @@ mod tests {
             "alpha",
             vec!["stack".into()],
             Some(serde_json::from_value(config.clone()).unwrap()),
+            UploadOptions::default(),
         )
         .await
         .unwrap();
@@ -1002,7 +1044,8 @@ mod tests {
             root,
             "alpha",
             vec!["stack".into()],
-            Some(config)
+            Some(config),
+            UploadOptions::default(),
         )
         .await
         .is_err());
@@ -1102,7 +1145,18 @@ mod tests {
             state.request_cancel();
             assert_eq!(state.phase(), Phase::StopRequested);
         };
-        let (result, ()) = tokio::join!(start(&state, &cloud, root, "alpha", vec![], None), stop);
+        let (result, ()) = tokio::join!(
+            start(
+                &state,
+                &cloud,
+                root,
+                "alpha",
+                vec![],
+                None,
+                UploadOptions::default()
+            ),
+            stop
+        );
         result.unwrap();
         assert_eq!(state.phase(), Phase::Cancelled { spent: false });
         assert!(stub.seen().is_empty());
@@ -1184,9 +1238,17 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &stub.cloud(), root, "alpha", vec![], None)
-            .await
-            .unwrap();
+        start(
+            &state,
+            &stub.cloud(),
+            root,
+            "alpha",
+            vec![],
+            None,
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
 
         match state.phase() {
             Phase::Quoted { ctu, ref job, .. } => {
@@ -1218,9 +1280,17 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &stub.cloud(), root, "alpha", vec![], None)
-            .await
-            .unwrap();
+        start(
+            &state,
+            &stub.cloud(),
+            root,
+            "alpha",
+            vec![],
+            None,
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
         assert!(matches!(state.phase(), Phase::Quoted { .. }));
 
         refuse(&state, &stub.cloud(), "job-1").await.unwrap();
@@ -1258,9 +1328,17 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &stub.cloud(), root, "alpha", vec![], None)
-            .await
-            .unwrap();
+        start(
+            &state,
+            &stub.cloud(),
+            root,
+            "alpha",
+            vec![],
+            None,
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
         match state.phase() {
             Phase::Quoted { ctu, .. } => {
                 assert_eq!(ctu, 4000, "the priced total, not the empty one")
@@ -1347,9 +1425,17 @@ mod tests {
         ]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        start(&state, &stub.cloud(), root, "alpha", vec![], None)
-            .await
-            .unwrap();
+        start(
+            &state,
+            &stub.cloud(),
+            root,
+            "alpha",
+            vec![],
+            None,
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             state.phase(),
             Phase::Rejected {
@@ -1365,9 +1451,17 @@ mod tests {
         let state = RunState::default();
         let (_dir, root) = workspace();
         state.request_cancel();
-        start(&state, &stub.cloud(), root, "alpha", vec![], None)
-            .await
-            .unwrap();
+        start(
+            &state,
+            &stub.cloud(),
+            root,
+            "alpha",
+            vec![],
+            None,
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(state.phase(), Phase::Cancelled { spent: false });
         assert!(stub.seen().is_empty(), "nothing reached the platform");
     }
@@ -1491,7 +1585,16 @@ mod tests {
         let (_dir, root) = workspace();
         {
             let _running = state.begin().unwrap();
-            let _ = start(&state, &stub.cloud(), root, "alpha", vec![], None).await;
+            let _ = start(
+                &state,
+                &stub.cloud(),
+                root,
+                "alpha",
+                vec![],
+                None,
+                UploadOptions::default(),
+            )
+            .await;
             assert!(
                 state.archive_path().is_some_and(|p| p.exists()),
                 "the archive exists while the run does"
@@ -1508,7 +1611,16 @@ mod tests {
         let stub = stub_platform(vec![(500, r#"{"title":"Storage unavailable"}"#)]);
         let state = RunState::default();
         let (_dir, root) = workspace();
-        let _ = start(&state, &stub.cloud(), root, "alpha", vec![], None).await;
+        let _ = start(
+            &state,
+            &stub.cloud(),
+            root,
+            "alpha",
+            vec![],
+            None,
+            UploadOptions::default(),
+        )
+        .await;
         match state.phase() {
             Phase::Failed { reason } => {
                 assert!(reason.contains("Storage unavailable"), "reason = {reason}")

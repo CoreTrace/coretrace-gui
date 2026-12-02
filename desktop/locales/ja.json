@@ -1,4 +1,12 @@
 {
+  "Envoi de dossiers vers le cloud": "クラウドへのフォルダーアップロード",
+  "Les règles s’appliquent aux futurs envois de dossiers depuis CoreTrace Desktop, pour tous les projets.": "これらのルールは、CoreTrace Desktop から今後アップロードするすべてのプロジェクトのフォルダーに適用されます。",
+  "Fichiers et dossiers à ignorer": "除外するファイルとフォルダー",
+  "Saisissez un chemin relatif à la racine du dossier sélectionné par ligne. Ajoutez / pour exclure tout un dossier. Les motifs comme **/*.png et les séparateurs Windows sont acceptés.": "選択したフォルダーからの相対パスを 1 行に 1 つずつ入力します。フォルダー全体を除外するには、末尾に / を付けます。**/*.png のようなパターンや Windows のパス区切り文字も使えます。",
+  "Enregistrer les règles": "ルールを保存",
+  "Règles enregistrées.": "ルールを保存しました。",
+  "Règle d’exclusion d’envoi invalide à la ligne {0}.": "{0} 行目のアップロード除外ルールが無効です。",
+  "Impossible de compiler les règles d’exclusion d’envoi.": "アップロード除外ルールをコンパイルできませんでした。",
   "Accueil": "ホーム",
   "Analyses": "解析",
   "Dépôts": "リポジトリ",
@@ -42,6 +50,7 @@
   "Aucun dossier ouvert": "フォルダーが開かれていません",
   "Ses résultats sont prêts.": "結果の準備ができました。",
   "Voir les résultats": "結果を見る",
+  "Afficher plus": "さらに表示",
   "Fermer la notification": "通知を閉じる",
   "Fermer le message": "メッセージを閉じる",
   "Cloner un dépôt GitHub": "GitHub リポジトリをクローン",
@@ -579,5 +588,7 @@
   "octets": "バイト",
   "Options locales indisponibles · ": "ローカル設定を利用できません · ",
   "Aucun paramètre de pile compatible avec cet analyseur et cette configuration.": "この解析ツールと構成では利用できるスタック設定がありません。",
-  "{0} · Ligne non indiquée": "{0} · 行番号の指定なし"
+  "{0} · Ligne non indiquée": "{0} · 行番号の指定なし",
+  "Le dossier dépasse la limite d’envoi. Excluez des fichiers ou des dossiers dans Paramètres → Envoi de dossiers vers le cloud, puis réessayez.": "フォルダーがアップロード上限を超えています。設定の「クラウドへのフォルダーアップロード」でファイルやフォルダーを除外してから、もう一度お試しください。",
+  "Fichier : {0}": "ファイル：{0}"
 }

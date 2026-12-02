@@ -1,3 +1,4 @@
+import { displayPath } from "../pathLabels";
 import { msg, LANGUAGES, setLanguage, type Language } from "../i18n";
 import { useLanguage } from "../useLanguage";
 import {
@@ -22,6 +23,98 @@ import type { CloudModel } from "../useCloud";
 import { roleLabel } from "../model";
 import type { Me, Member, ToolStatus } from "../types";
 import { version } from "../../package.json";
+
+function CloudUploadSettings() {
+  const [saved, setSaved] = useState<string | null>(null);
+  const [rules, setRules] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  useEffect(() => {
+    let active = true;
+    void desktop.cloudUploadIgnoreRules().then(
+      (value) => {
+        if (active) {
+          setSaved(value);
+          setRules(value);
+        }
+      },
+      (reason) => {
+        if (active) setError(reason);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await desktop.saveCloudUploadIgnoreRules(rules);
+      setSaved(rules);
+      setConfirmed(true);
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="panel cloud-upload-settings">
+      <h2>{msg("Envoi de dossiers vers le cloud")}</h2>
+      <p>
+        {msg(
+          "Les règles s’appliquent aux futurs envois de dossiers depuis CoreTrace Desktop, pour tous les projets.",
+        )}
+      </p>
+      <label htmlFor="cloud-upload-ignore-rules">
+        {msg("Fichiers et dossiers à ignorer")}
+      </label>
+      <p id="cloud-upload-ignore-hint" className="muted small">
+        {msg(
+          "Saisissez un chemin relatif à la racine du dossier sélectionné par ligne. Ajoutez / pour exclure tout un dossier. Les motifs comme **/*.png et les séparateurs Windows sont acceptés.",
+        )}
+      </p>
+      <textarea
+        id="cloud-upload-ignore-rules"
+        aria-describedby="cloud-upload-ignore-hint"
+        disabled={saved === null || saving}
+        onChange={(event) => {
+          setRules(event.target.value);
+          setConfirmed(false);
+          setError(null);
+        }}
+        placeholder={"assets/logo.png\nsrc/generated/\n**/*.tmp"}
+        rows={5}
+        spellCheck={false}
+        value={rules}
+      />
+      {error !== null && (
+        <p className="error" role="alert">
+          {errorMessage(error)}
+        </p>
+      )}
+      <div className="inline">
+        <button
+          disabled={saved === null || saved === rules || saving}
+          onClick={() => void save()}
+        >
+          {msg("Enregistrer les règles")}
+        </button>
+        {confirmed && (
+          <span className="muted small" role="status">
+            {msg("Règles enregistrées.")}
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function Settings({
   cloud,
   analyser,
@@ -250,7 +343,7 @@ export function Settings({
         {cloneLocation && (
           <p className="muted small">
             {msg("Dépôts clonés dans : ")}
-            <code>{cloneLocation}</code>
+            <code>{displayPath(cloneLocation)}</code>
           </p>
         )}
         <button
@@ -264,6 +357,7 @@ export function Settings({
           <ArrowUpRight size={14} />
         </button>
       </section>
+      {native && <CloudUploadSettings />}
       <section className="panel">
         <div className="inline">
           <Settings2 size={19} />
@@ -283,7 +377,7 @@ export function Settings({
         </p>
         <div className="setting-row">
           <code className="path-value">
-            {analyser || msg("Aucun exécutable sélectionné")}
+            {displayPath(analyser) || msg("Aucun exécutable sélectionné")}
           </code>
           <button
             disabled={installing}
@@ -395,7 +489,8 @@ export function Settings({
             <div>
               <strong>{label}</strong>
               <p className="path-value">
-                {options[kind] || msg("Aucun fichier sélectionné")}
+                {displayPath(options[kind] ?? "") ||
+                  msg("Aucun fichier sélectionné")}
               </p>
               <p className="muted small">{hint}</p>
             </div>

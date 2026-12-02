@@ -143,11 +143,20 @@ export interface Finding {
   level: string;
   path: string;
   line?: number;
+  startColumn?: number;
+  endLine?: number;
+  endColumn?: number;
   message: string;
   tool?: string;
   /** Which machine ran the tool. Otherwise the two are indistinguishable. */
   origin?: "local" | "cloud";
 }
+export interface WorkspaceDiagnostics {
+  runId: string;
+  findings: Finding[];
+  scm?: { repository: string; host: string; commit: string };
+}
+
 export type Page =
   "home" | "analyses" | "repositories" | "workspace" | "settings";
 

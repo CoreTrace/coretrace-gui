@@ -630,6 +630,9 @@ small,
 .job-row + .job-row {
   border-top: 1px solid var(--line);
 }
+.job-row:focus-visible {
+  outline-offset: -2px;
+}
 .job-symbol {
   width: 34px;
   height: 34px;
@@ -696,6 +699,44 @@ small,
 .badge.queued {
   color: var(--text-2);
   background: var(--surface-3);
+}
+.outcome-badge.success {
+  color: #b7f4ce;
+  background: #19362a;
+  border-color: #467f63;
+}
+.outcome-badge.findings {
+  color: #ffcfad;
+  background: #46291e;
+  border-color: #a76c47;
+}
+.outcome-badge.warning {
+  color: #ffe5a0;
+  background: #3c3017;
+  border-color: #97772f;
+}
+.outcome-badge.failure {
+  color: #ffbfc2;
+  background: #46272d;
+  border-color: #a55f69;
+}
+.outcome-badge.cancelled {
+  color: #d7d2dd;
+  background: #333038;
+  border-color: #77707e;
+}
+.outcome-badge.pending {
+  color: #e6ccff;
+  background: #38294b;
+  border-color: #8465a8;
+}
+.outcome-badge.active {
+  color: #c1e2ff;
+  background: #25364a;
+  border-color: #527da5;
+}
+.history-more {
+  margin-top: 12px;
 }
 .resume-card {
   width: 100%;
@@ -922,6 +963,21 @@ summary {
 }
 .settings > .panel > .inline {
   margin-bottom: 12px;
+}
+.cloud-upload-settings textarea {
+  width: 100%;
+  margin: 8px 0 12px;
+  resize: vertical;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: inherit;
+  padding: 10px 12px;
+  font-family: monospace;
+}
+.cloud-upload-settings textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 .workspace-host {
   height: 100%;

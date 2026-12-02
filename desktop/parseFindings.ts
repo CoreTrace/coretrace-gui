@@ -3,6 +3,13 @@ import type { Finding } from "./types";
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object";
 }
+
+function coordinate(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined;
+}
+
 export function parseFindings(
   text: string,
   tool?: string,
@@ -11,16 +18,12 @@ export function parseFindings(
   const finding = (value: unknown): Finding | null => {
     if (!record(value) || typeof value.message !== "string") return null;
     const location = record(value.location) ? value.location : undefined;
-    const line = location?.line;
     return {
       rule: String(value.rule_id ?? ""),
       level: String(value.level ?? "note"),
       message: value.message,
       path: typeof location?.path === "string" ? location.path : "",
-      line:
-        typeof line === "number" && Number.isSafeInteger(line) && line > 0
-          ? line
-          : undefined,
+      line: coordinate(location?.line),
       tool: typeof value.tool === "string" ? value.tool : tool,
       ...(origin ? { origin } : {}),
     };
@@ -84,14 +87,21 @@ export function parseFindings(
           record(result.rule) && record(result.rule.toolComponent)
             ? result.rule.toolComponent
             : undefined;
-        const line = Number(location?.region?.startLine);
+        const region = location?.region;
+        const line = coordinate(Number(region?.startLine));
+        const startColumn = coordinate(region?.startColumn);
+        const endLine = coordinate(region?.endLine);
+        const endColumn = coordinate(region?.endColumn);
         return [
           {
             rule: String(result.ruleId ?? ""),
             level: String(result.level ?? "warning"),
             message: result.message.text,
             path: String(location?.artifactLocation?.uri ?? ""),
-            line: Number.isSafeInteger(line) && line > 0 ? line : undefined,
+            line,
+            ...(startColumn === undefined ? {} : { startColumn }),
+            ...(endLine === undefined ? {} : { endLine }),
+            ...(endColumn === undefined ? {} : { endColumn }),
             tool:
               typeof component?.name === "string" ? component.name : runTool,
             ...(origin ? { origin } : {}),

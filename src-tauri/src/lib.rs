@@ -2,6 +2,7 @@ mod analyser;
 mod analysis;
 mod cloud;
 mod cloud_run;
+mod diagnostics;
 mod github;
 mod local_tool_config;
 mod local_tool_options;
@@ -10,6 +11,7 @@ mod settings;
 mod support;
 mod tools;
 mod updates;
+mod upload_ignore;
 mod workspace;
 
 pub fn run() {
@@ -32,10 +34,15 @@ pub fn run() {
             workspace::workspaces,
             settings::restore_session,
             settings::open_notices,
+            settings::cloud_upload_ignore_rules,
+            settings::save_cloud_upload_ignore_rules,
             workspace::close_workspace,
             workspace::list_files,
             workspace::read_file,
+            workspace::workspace_repository_origin,
             workspace::verify_finding_source,
+            diagnostics::workspace_diagnostic_uploads,
+            diagnostics::verify_diagnostic_file,
             workspace::save_file,
             workspace::save_file_copy,
             github::clone_repository,

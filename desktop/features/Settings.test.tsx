@@ -26,6 +26,8 @@ vi.mock("../bridge", () => ({
       Promise.resolve("/home/me/.local/share/CoreTrace/repositories"),
     ),
     openNotices: vi.fn(() => Promise.resolve()),
+    cloudUploadIgnoreRules: vi.fn(() => Promise.resolve("")),
+    saveCloudUploadIgnoreRules: vi.fn(() => Promise.resolve()),
     probeTools: vi.fn(() =>
       Promise.resolve([
         { name: "cppcheck", found: true },
@@ -51,6 +53,47 @@ function show(me: unknown, acceptGitHubLink = vi.fn()) {
     />,
   );
 }
+
+it("loads saved upload rules and allows clearing them for future uploads", async () => {
+  const savedRules =
+    "tohru-launcher\\mods\\mysticmod\\hoyomap\\icons\\801.png\n**/*.tmp";
+  vi.mocked(desktop.cloudUploadIgnoreRules).mockResolvedValueOnce(savedRules);
+  show(null);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Fichiers et dossiers à ignorer",
+  });
+  const save = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Enregistrer les règles",
+  });
+  await act(async () => {});
+  expect(input.value).toBe(savedRules);
+  expect(save.disabled).toBe(true);
+  await userEvent.clear(input);
+  await userEvent.click(save);
+  expect(desktop.saveCloudUploadIgnoreRules).toHaveBeenCalledWith("");
+  expect(screen.getByText("Règles enregistrées.")).toBeDefined();
+  expect(save.disabled).toBe(true);
+});
+
+it("retains the upload rule draft when native validation fails", async () => {
+  vi.mocked(desktop.saveCloudUploadIgnoreRules).mockRejectedValueOnce(
+    "Invalid cloud upload ignore rule on line 1.",
+  );
+  show(null);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Fichiers et dossiers à ignorer",
+  });
+  await act(async () => {});
+  fireEvent.change(input, { target: { value: "C:\\foo" } });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Enregistrer les règles" }),
+  );
+  expect(
+    await screen.findByText("Invalid cloud upload ignore rule on line 1."),
+  ).toBeDefined();
+  expect(input.value).toBe("C:\\foo");
+  expect(screen.queryByText("Règles enregistrées.")).toBeNull();
+});
 // The platform sets principal.name for API keys only, so every signed-in human
 // arrives with a null name. Falling back to "Non connecté" told the user they
 // were signed out while their session was live.

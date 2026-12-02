@@ -154,6 +154,8 @@ vi.mock("./bridge", () => ({
     chooseWorkspace: vi.fn(),
     closeWorkspace: vi.fn(),
     cancelLocal: vi.fn(),
+    workspaceRepositoryOrigin: vi.fn(),
+    workspaceDiagnosticUploads: vi.fn(),
     localHistory: vi.fn(),
     read: vi.fn(),
     analyserStatus: vi.fn(),
@@ -192,6 +194,8 @@ beforeEach(() => {
   vi.mocked(desktop.readCloud).mockImplementation(async (resource) =>
     resource === "job" ? cloudReport : [],
   );
+  vi.mocked(desktop.workspaceRepositoryOrigin).mockResolvedValue(null);
+  vi.mocked(desktop.workspaceDiagnosticUploads).mockResolvedValue([]);
   vi.mocked(desktop.localHistory).mockResolvedValue([]);
   vi.mocked(desktop.analyserStatus).mockResolvedValue({
     available: { version: "v0.85.0", bytes: 96_946_015 },
