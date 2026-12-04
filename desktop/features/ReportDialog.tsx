@@ -24,8 +24,8 @@ function readReceipt(key: string) {
 export function failedTools(output: string): string[] {
   const tools: string[] = [];
   for (const line of output.split("\n")) {
-    const m = /== CoreTrace == \[WARN\] \(([^)]+)\)/.exec(line);
-    if (m && !tools.includes(m[1])) tools.push(m[1]);
+    const tool = /== CoreTrace == \[WARN\] \(([^)]+)\)/.exec(line)?.[1];
+    if (tool && !tools.includes(tool)) tools.push(tool);
   }
   return tools.length ? tools : ["ctrace"];
 }
@@ -48,8 +48,11 @@ export function truncate(log: string): string {
   const half = Math.floor((LOG_LIMIT - encoder.encode(marker).length) / 2);
   let head = half,
     tail = bytes.length - half;
-  while ((bytes[head] & 0xc0) === 0x80) head--;
-  while ((bytes[tail] & 0xc0) === 0x80) tail++;
+  // A UTF-8 continuation byte is 10xxxxxx; cutting on one splits a character.
+  // Out of range reads as 0, which is not one, so both loops stop at the ends.
+  const continuation = (i: number) => ((bytes[i] ?? 0) & 0xc0) === 0x80;
+  while (continuation(head)) head--;
+  while (continuation(tail)) tail++;
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   return (
     decoder.decode(bytes.subarray(0, head)) +
@@ -111,11 +114,14 @@ export function ReportDialog({
       setFiles(available);
       setTicked(Object.fromEntries(available.map((f) => [f.name, true])));
       setFileWarnings(
-        loaded.flatMap((r, i) =>
-          r.status === "rejected"
-            ? [candidates[i].name + " · " + errorMessage(r.reason)]
-            : [],
-        ),
+        // allSettled keeps the order of its input, so each result sits at
+        // the index of the candidate it read.
+        candidates.flatMap(({ name }, i) => {
+          const result = loaded[i];
+          return result?.status === "rejected"
+            ? [name + " · " + errorMessage(result.reason)]
+            : [];
+        }),
       );
       setOs(system);
     }

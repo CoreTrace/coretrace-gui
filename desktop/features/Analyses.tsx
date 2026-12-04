@@ -48,13 +48,15 @@ function firstProblem(local: LocalResult): string | undefined {
 }
 
 /** Section titles when the findings are grouped by severity. */
-const GROUP: Record<string, string> = {
+const GROUP = {
   error: "Erreurs",
   warning: "Avertissements",
   note: "Notes",
   info: "Informations",
   other: "Autres",
-};
+} as const;
+type Level = keyof typeof GROUP;
+const isLevel = (level: string): level is Level => Object.hasOwn(GROUP, level);
 
 const FINDINGS_PER_PAGE = 50;
 
@@ -251,13 +253,15 @@ export function Findings({
   };
   const query = search.trim().toLowerCase();
   const { groups, matchCount } = useMemo(() => {
-    const bySeverity = new Map<string, Finding[]>(
-      Object.keys(GROUP).map((level) => [level, []]),
+    const bySeverity = new Map<Level, Finding[]>(
+      Object.keys(GROUP)
+        .filter(isLevel)
+        .map((level) => [level, []]),
     );
     const other: Finding[] = [];
     bySeverity.set("other", other);
     for (const finding of findings) {
-      const group = bySeverity.has(finding.level) ? finding.level : "other";
+      const group = isLevel(finding.level) ? finding.level : "other";
       if ((severity && group !== severity) || (tool && finding.tool !== tool))
         continue;
       if (
@@ -748,7 +752,7 @@ function JobDetail({
   ).length;
   const pendingCount = finished
     ? job.runs.filter(
-        (run) => !reports[run.id] || reports[run.id].kind === "loading",
+        (run) => (reports[run.id]?.kind ?? "loading") === "loading",
       ).length
     : 0;
   const pendingReports = pendingCount > 0;
@@ -971,7 +975,6 @@ export function Analyses({
   cloudStartFailed,
   retryCloudLocally,
   openCloudResult,
-  openWorkspace,
   workspaceRoot,
   workspaceName,
   newAnalysis,
@@ -1011,7 +1014,6 @@ export function Analyses({
   cloudStartFailed?: boolean;
   retryCloudLocally?: () => void;
   openCloudResult?: (job: string) => void;
-  openWorkspace: () => void;
   /** The folder open in the editor, when there is one: what a cloud run sends. */
   workspaceRoot?: string;
   workspaceName?: string;

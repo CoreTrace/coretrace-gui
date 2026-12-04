@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { desktop } from "../bridge";
 import { ReportDialog, truncate } from "./ReportDialog";
+import { at } from "../testing";
 
 vi.mock("../bridge", () => ({
   native: true,
@@ -65,7 +66,7 @@ it("lists the build files ticked, states the privacy promise, and sends", async 
   await userEvent.click(screen.getByLabelText(/Makefile/)); // untick
   await userEvent.click(screen.getByRole("button", { name: /Envoyer/ }));
   await waitFor(() => expect(onSent).toHaveBeenCalledWith("report-1"));
-  const sent = vi.mocked(desktop.supportSend).mock.calls[0][0];
+  const sent = at(vi.mocked(desktop.supportSend).mock.calls, 0)[0];
   expect(sent.tools).toEqual(["flawfinder"]);
   expect(sent.libraries).toBe("SDL2");
   expect(sent.files.map((f) => f.name)).toEqual(["CMakeLists.txt"]);

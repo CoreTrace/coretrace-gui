@@ -4,6 +4,7 @@ import {
   type ParseRequest,
   type ParseResponse,
 } from "./reportParser";
+import { at } from "./testing";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -29,7 +30,7 @@ it("sends a report to the worker and releases pending requests when a view close
   expect(submitted.map(({ tool }) => tool)).toEqual(["ctrace", "stack"]);
   worker.onmessage?.(
     new MessageEvent("message", {
-      data: { id: submitted[1].id, findings: [] },
+      data: { id: at(submitted, 1).id, findings: [] },
     }),
   );
   await expect(second).resolves.toEqual([]);

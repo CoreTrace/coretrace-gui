@@ -4,6 +4,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { desktop, type AnalyserStatus } from "../bridge";
 import type { Plan, Tool } from "../types";
 import { AnalysisLaunch } from "./AnalysisLaunch";
+import { at } from "../testing";
 
 vi.mock("../bridge", () => ({
   native: true,
@@ -359,7 +360,7 @@ it("validates an overridden option and sends all selected tools with typed setti
     partial: false,
   });
   const configuration = {
-    ...COMMUNITY[0],
+    ...at(COMMUNITY, 0),
     config_schema: {
       properties: {
         depth: { type: "integer", minimum: 1, maximum: 10, default: 3 },
@@ -391,7 +392,7 @@ it("locks an entitlement-gated option when rights could not be established", asy
     partial: false,
   });
   const guarded = {
-    ...COMMUNITY[0],
+    ...at(COMMUNITY, 0),
     config_schema: { properties: { deep: { type: "boolean" } } },
     config_ui: { deep: { requires_entitlement: "runtime" } },
   };
