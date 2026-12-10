@@ -11,7 +11,11 @@ import { createRef, useLayoutEffect, useRef } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OnMount } from "@monaco-editor/react";
-import { WorkspaceEditor, type EditorHandle } from "./WorkspaceEditor";
+import {
+  physicalCtrl,
+  WorkspaceEditor,
+  type EditorHandle,
+} from "./WorkspaceEditor";
 import { isMakefile } from "./makefile";
 import { workspaceLabel } from "../pathLabels";
 import { ConfirmProvider } from "../components/Dialog";
@@ -49,6 +53,16 @@ const models = vi.hoisted(
 );
 const reads = vi.hoisted(() => vi.fn());
 const setModelMarkers = vi.hoisted(() => vi.fn());
+/** The commands the editor registered with Monaco, by keybinding. */
+const commands = vi.hoisted(() => new Map<number, () => void>());
+// Monaco's own values, so a wrong modifier is a wrong keybinding here too.
+const KeyMod = vi.hoisted(() => ({
+  CtrlCmd: 2048,
+  Shift: 1024,
+  Alt: 512,
+  WinCtrl: 256,
+}));
+const KeyCode = vi.hoisted(() => ({ Tab: 2 }));
 vi.mock("@monaco-editor/react", () => ({
   loader: { config: vi.fn() },
   default: ({
@@ -99,6 +113,9 @@ vi.mock("@monaco-editor/react", () => ({
       onMount(
         {
           focus() {},
+          addCommand: (keybinding: number, handler: () => void) => {
+            commands.set(keybinding, handler);
+          },
           getModel: () => models.get(currentPath.current),
           onDidChangeModel: (listener: () => void) => {
             modelChanged.current = listener;
@@ -139,6 +156,8 @@ vi.mock("monaco-editor/esm/vs/editor/editor.api", () => ({
   },
   Uri: { parse: (uri: string) => uri },
   MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
+  KeyMod,
+  KeyCode,
   editor: { getModel: (uri: string) => models.get(uri), setModelMarkers },
 }));
 vi.mock("monaco-editor/esm/vs/basic-languages/monaco.contribution", () => ({}));
@@ -181,6 +200,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.resetAllMocks();
+  commands.clear();
   vi.mocked(desktop.files).mockResolvedValue({
     entries: [{ name: "main.ts", path: "main.ts", directory: false }],
     total: 1,
@@ -810,4 +830,138 @@ it("opens verified bytes and keeps the editor on its current report when a tab r
       }) as HTMLTextAreaElement
     ).value,
   ).toBe("verified content");
+});
+
+/** The editor with `names` open, the last one active, as a reader leaves it
+    after opening them one by one. `hidden` puts it behind another page. */
+async function withOpenFiles(names: string[], hidden = false) {
+  vi.mocked(desktop.files).mockResolvedValue({
+    entries: names.map((name) => ({ name, path: name, directory: false })),
+    total: names.length,
+  });
+  render(
+    <ConfirmProvider>
+      <div hidden={hidden}>
+        <WorkspaceEditor
+          workspace={{ id: "workspace-1", name: "project", path: "C:/project" }}
+          dirtyChanged={vi.fn()}
+          run={vi.fn()}
+          busy={false}
+          notify={vi.fn()}
+        />
+      </div>
+    </ConfirmProvider>,
+  );
+  for (const name of names) {
+    fireEvent.click(await screen.findByRole("treeitem", { name, hidden }));
+    await waitFor(() =>
+      expect(selectedTab(hidden)?.textContent).toContain(name),
+    );
+  }
+}
+const selectedTab = (hidden = false) =>
+  screen
+    .queryAllByRole("tab", { hidden })
+    .find((tab) => tab.getAttribute("aria-selected") === "true");
+/** Presses Ctrl+Tab where focus is; true when the page let it through. */
+const ctrlTab = (options: KeyboardEventInit = {}) =>
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Tab",
+    ctrlKey: true,
+    ...options,
+  });
+
+it("switches open files with Ctrl+Tab and Ctrl+Shift+Tab, wrapping at the ends", async () => {
+  await withOpenFiles(["a.ts", "b.ts", "c.ts"]);
+  expect(selectedTab()?.textContent).toContain("c.ts");
+
+  ctrlTab();
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
+  ctrlTab();
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("b.ts"));
+  ctrlTab({ shiftKey: true });
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
+  ctrlTab({ shiftKey: true });
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("c.ts"));
+});
+
+it("keeps focus where it is and lets nothing else handle the shortcut", async () => {
+  await withOpenFiles(["a.ts", "b.ts"]);
+  const tree = screen.getByRole("treeitem", { name: "a.ts" });
+  tree.focus();
+  // Prevented: no tab character and no move to the next control.
+  expect(ctrlTab()).toBe(false);
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
+  expect(document.activeElement).toBe(tree);
+});
+
+it("moves focus with the selection when it is on the tab bar", async () => {
+  await withOpenFiles(["a.ts", "b.ts"]);
+  selectedTab()?.focus();
+  ctrlTab();
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
+  expect(document.activeElement).toBe(selectedTab());
+});
+
+it("does nothing with a single open file, or none", async () => {
+  await withOpenFiles(["a.ts"]);
+  ctrlTab();
+  ctrlTab({ shiftKey: true });
+  expect(selectedTab()?.textContent).toContain("a.ts");
+  cleanup();
+
+  await withOpenFiles([]);
+  expect(() => ctrlTab()).not.toThrow();
+  expect(selectedTab()).toBeUndefined();
+});
+
+it("leaves Cmd+Tab and Ctrl+Alt+Tab to the system", async () => {
+  await withOpenFiles(["a.ts", "b.ts"]);
+  expect(ctrlTab({ ctrlKey: false, metaKey: true })).toBe(true);
+  expect(ctrlTab({ altKey: true })).toBe(true);
+  expect(selectedTab()?.textContent).toContain("b.ts");
+});
+
+it("ignores the shortcut while the editor page is hidden", async () => {
+  await withOpenFiles(["a.ts", "b.ts"], true);
+  expect(ctrlTab()).toBe(true);
+  expect(selectedTab(true)?.textContent).toContain("b.ts");
+});
+
+it("switches files from inside the code with Monaco commands on the real Ctrl key", async () => {
+  await withOpenFiles(["a.ts", "b.ts", "c.ts"]);
+  // jsdom reports Linux, where the physical Ctrl key is Monaco's CtrlCmd.
+  // WinCtrl would be the Super key here: the bug this test is for.
+  expect(commands.has(KeyMod.WinCtrl | KeyCode.Tab)).toBe(false);
+  const next = commands.get(KeyMod.CtrlCmd | KeyCode.Tab);
+  const previous = commands.get(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.Tab);
+  expect(next).toBeDefined();
+  expect(previous).toBeDefined();
+
+  act(() => next?.());
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
+  act(() => previous?.());
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("c.ts"));
+});
+
+it("names the physical Ctrl key in Monaco's terms on each OS", () => {
+  // Monaco's WinCtrl is Ctrl on macOS and Super elsewhere; CtrlCmd the reverse.
+  expect(
+    physicalCtrl("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit"),
+  ).toBe(KeyMod.WinCtrl);
+  expect(physicalCtrl("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit")).toBe(
+    KeyMod.CtrlCmd,
+  );
+  expect(physicalCtrl("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(
+    KeyMod.CtrlCmd,
+  );
+});
+
+it("recognises Shift+Tab by its physical key whatever the platform calls it", async () => {
+  await withOpenFiles(["a.ts", "b.ts", "c.ts"]);
+  // GTK names Shift+Tab ISO_Left_Tab; the physical key is still Tab.
+  expect(ctrlTab({ key: "ISO_Left_Tab", code: "Tab", shiftKey: true })).toBe(
+    false,
+  );
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("b.ts"));
 });
