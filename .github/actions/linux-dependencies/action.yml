@@ -1,0 +1,47 @@
+name: Linux desktop dependencies
+description: >
+  Install the system packages Tauri builds against, reusing the .deb files of
+  earlier runs. The Ubuntu mirror a runner gets can serve them at a few dozen
+  kB/s (#119), which turned this step from under a minute into half an hour.
+
+runs:
+  using: composite
+  steps:
+    - name: Plan the install
+      id: plan
+      shell: bash
+      run: |
+        packages="libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev"
+        sudo apt-get update
+        # Every package and version the install would fetch: the cache key
+        # changes exactly when there is something new to download.
+        apt-get install --simulate $packages | grep '^Inst ' | sort > "$RUNNER_TEMP/apt-plan.txt"
+        echo "packages=$packages" >> "$GITHUB_OUTPUT"
+        echo "hash=$(sha256sum "$RUNNER_TEMP/apt-plan.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/apt-archives
+        key: apt-${{ runner.os }}-${{ runner.arch }}-${{ steps.plan.outputs.hash }}
+        # A previous plan still has most of the packages; apt fetches the rest.
+        restore-keys: apt-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Install
+      shell: bash
+      run: |
+        cache=~/.cache/apt-archives
+        mkdir -p "$cache"
+        # apt checks each cached file against the signed package index and
+        # downloads it again if it does not match, so the cache cannot change
+        # what gets installed.
+        if compgen -G "$cache/*.deb" > /dev/null; then
+          sudo cp "$cache"/*.deb /var/cache/apt/archives/
+        fi
+        sudo apt-get install -y -o APT::Keep-Downloaded-Packages=true ${{ steps.plan.outputs.packages }}
+        # Drop versions the index no longer offers, so the cache holds only
+        # what the next run can use.
+        sudo apt-get autoclean
+        rm -f "$cache"/*.deb
+        if compgen -G "/var/cache/apt/archives/*.deb" > /dev/null; then
+          cp /var/cache/apt/archives/*.deb "$cache"/
+        fi
