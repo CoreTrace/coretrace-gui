@@ -30,6 +30,38 @@ describe("languagesOf", () => {
   it("does not read a hidden file's name as an extension", () => {
     expect(languagesOf([".py", "config/.c"])).toEqual([]);
   });
+
+  it("finds nothing in headers alone, as the platform does", () => {
+    expect(languagesOf(["include/api.h", "include/detail.hpp"])).toEqual([]);
+  });
+
+  it("counts headers for nothing beside the sources they belong to", () => {
+    expect(languagesOf(["engine/core.cpp", "engine/core.h"])).toEqual(["cpp"]);
+  });
+
+  it("does not read type declarations as TypeScript", () => {
+    expect(
+      languagesOf(["types/index.d.ts", "lib/env.d.mts", "lib/api.D.CTS"]),
+    ).toEqual([]);
+    expect(languagesOf(["types/index.d.ts", "src/main.ts"])).toEqual([
+      "typescript",
+    ]);
+  });
+
+  it("finds Vue components", () => {
+    expect(languagesOf(["src/App.vue"])).toEqual(["vue"]);
+  });
+
+  it("ignores extensions that are names on every object", () => {
+    expect(
+      languagesOf([
+        "example.constructor",
+        "a.toString",
+        "b.__proto__",
+        "c.hasOwnProperty",
+      ]),
+    ).toEqual([]);
+  });
 });
 
 /** The catalogue as a plan sees it; `pro` says whether Pro tools are in it. */

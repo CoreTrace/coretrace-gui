@@ -9,8 +9,11 @@ export type ToolSelection = {
   selected: string[];
   /** What the platform would have chosen for this folder on its own. */
   defaults: string[];
-  /** Whether the selection differs from the defaults. */
+  /** Whether the reader's choice differs from the defaults, or is empty. */
   edited: boolean;
+  /** False while the folder's files are still being listed: the defaults are
+      not known yet, so a click then would replace them instead of adjusting. */
+  ready: boolean;
   /** What to send to `startCloudRun`: nothing while the selection is the
       defaults, so the platform chooses exactly as it did before the reader
       could; the chosen ids once they differ. */
@@ -57,7 +60,8 @@ export function useToolSelection(
 ): ToolSelection {
   const { id: workspaceId, path } = workspace;
   const preference = scope ? JSON.stringify([scope, path]) : path;
-  const [languages, setLanguages] = useState<string[]>([]);
+  // Null while the folder is being listed.
+  const [languages, setLanguages] = useState<string[] | null>([]);
   const [chosen, setChosen] = useState<string[] | null>(() =>
     recall(preference),
   );
@@ -65,24 +69,30 @@ export function useToolSelection(
   const needsLanguageDetection = tools.some((tool) => tool.entitled);
   useEffect(() => {
     let current = true;
-    setLanguages([]);
     setChosen(recall(preference));
-    if (!needsLanguageDetection) return;
+    if (!needsLanguageDetection) {
+      setLanguages([]);
+      return;
+    }
+    setLanguages(null);
     // Without the file list nothing is preselected and the reader picks by
     // hand: a listing that fails is no reason to refuse the run.
     Promise.resolve()
       .then(() => desktop.allFiles(workspaceId))
-      .then((files) => {
-        if (current) setLanguages(languagesOf(files.paths));
-      })
-      .catch(() => {});
+      .then(
+        (files) => languagesOf(files.paths),
+        (): string[] => [],
+      )
+      .then((found) => {
+        if (current) setLanguages(found);
+      });
     return () => {
       current = false;
     };
   }, [workspaceId, preference, needsLanguageDetection]);
 
   const defaults = useMemo(
-    () => defaultTools(tools, languages),
+    () => defaultTools(tools, languages ?? []),
     [tools, languages],
   );
   // A remembered choice can name tools the plan has since lost, or that left
@@ -96,14 +106,16 @@ export function useToolSelection(
     return chosen.length > 0 && available.length === 0 ? defaults : available;
   }, [chosen, tools, defaults]);
   // Both lists follow the platform's order, so equal sets are equal arrays.
+  // An emptied list is a choice even where nothing was preselected: sending
+  // no ids would hand the run back to the platform, which picks its own tools.
   const edited =
-    selected.length !== defaults.length ||
-    selected.some((id, i) => id !== defaults[i]);
+    chosen !== null && (selected.length === 0 || !sameIds(selected, defaults));
 
   return {
     selected,
     defaults,
     edited,
+    ready: languages !== null,
     request: edited ? selected : [],
     toggle: (id) => {
       const ticked = selected.includes(id)
@@ -112,16 +124,17 @@ export function useToolSelection(
       // Keep the platform's order, whatever order the reader ticked them in.
       const next = tools.map((t) => t.id).filter((t) => ticked.includes(t));
       // Back to the defaults is no choice at all: forget it, so the folder
-      // follows the defaults again when the plan or the files change.
-      const own =
-        next.length === defaults.length &&
-        next.every((x, i) => x === defaults[i])
-          ? null
-          : next;
+      // follows the defaults again when the plan or the files change. An
+      // empty list is kept, so the launch stays blocked until a tool is ticked.
+      const own = next.length > 0 && sameIds(next, defaults) ? null : next;
       setChosen(own);
       remember(preference, own);
     },
   };
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
 /**
@@ -142,7 +155,11 @@ export function CloudToolPicker({
 }) {
   if (tools.length === 0) return null;
   return (
-    <fieldset className="tool-picker" disabled={disabled}>
+    <fieldset
+      className="tool-picker"
+      disabled={disabled || !selection.ready}
+      aria-busy={!selection.ready}
+    >
       <legend>{msg("Outils")}</legend>
       {tools.map((tool) => (
         <label key={tool.id} className="checkbox">

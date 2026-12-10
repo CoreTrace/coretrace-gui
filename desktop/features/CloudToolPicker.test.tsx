@@ -117,6 +117,8 @@ function launch(
 const box = (name: string) =>
   screen.getByRole("checkbox", { name: new RegExp(`^${name}(\\s|$)`) });
 const send = () => screen.getByRole("button", { name: /Envoyer le dossier/ });
+const picker = () =>
+  screen.getByRole("group", { name: "Outils" }) as HTMLFieldSetElement;
 
 it("preselects the tools for the folder's languages", async () => {
   vi.mocked(desktop.allFiles).mockResolvedValue({
@@ -243,9 +245,46 @@ it("refuses a run with no tools at all", async () => {
   expect(screen.getByText(/au moins un outil/)).toBeDefined();
 });
 
+it("refuses a run emptied by the reader where nothing was preselected", async () => {
+  // No ids would hand the run back to the platform, which could start the
+  // very tools the reader just unticked.
+  vi.mocked(desktop.allFiles).mockResolvedValue({
+    paths: ["README.md"],
+    partial: false,
+  });
+  launch();
+  await waitFor(() => expect(picker().disabled).toBe(false));
+  await userEvent.click(box("python-analyzer"));
+  await userEvent.click(box("python-analyzer"));
+  expect(box("python-analyzer")).toHaveProperty("checked", false);
+  expect(send()).toHaveProperty("disabled", true);
+  expect(screen.getByText(/au moins un outil/)).toBeDefined();
+});
+
+it("keeps the tools read-only until the folder is listed", async () => {
+  let list: (files: { paths: string[]; partial: boolean }) => void = () => {};
+  vi.mocked(desktop.allFiles).mockReturnValue(
+    new Promise((resolve) => {
+      list = resolve;
+    }),
+  );
+  launch();
+  expect(picker().disabled).toBe(true);
+  expect(picker().getAttribute("aria-busy")).toBe("true");
+  // A click now would become the whole choice and hide the defaults.
+  await userEvent.click(box("python-analyzer"));
+  expect(box("python-analyzer")).toHaveProperty("checked", false);
+
+  list({ paths: ["src/main.c"], partial: false });
+  await waitFor(() => expect(picker().disabled).toBe(false));
+  expect(box("ctrace")).toHaveProperty("checked", true);
+  expect(box("python-analyzer")).toHaveProperty("checked", false);
+});
+
 it("still offers every tool when the folder cannot be listed", async () => {
   vi.mocked(desktop.allFiles).mockRejectedValue(new Error("gone"));
   const runAnalysis = launch();
+  await waitFor(() => expect(picker().disabled).toBe(false));
   await userEvent.click(box("ctrace"));
   await userEvent.click(send());
   expect(runAnalysis).toHaveBeenCalledWith("cloud", undefined, ["ctrace"]);
