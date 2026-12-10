@@ -10,32 +10,33 @@ import type { Plan, Tool } from "./types";
 
 /**
  * The language each source extension is written in, named as the platform
- * names them in `Tool.languages`.
- *
- * Headers count as C: a `.h` alone cannot say which, and a C++ project almost
- * always has a `.cpp` beside it that settles the question.
+ * names them in `Tool.languages`. Only files the control plane compiles or
+ * reads as a unit count, as its `TranslationUnitLang` does: a header or a
+ * TypeScript declaration file alone gives it nothing to analyse, so a folder
+ * of them preselects nothing. A Map, so that a name such as `constructor`
+ * cannot match something inherited.
  */
-const EXTENSIONS: Record<string, string> = {
-  c: "c",
-  h: "c",
-  cc: "cpp",
-  cpp: "cpp",
-  cxx: "cpp",
-  "c++": "cpp",
-  hh: "cpp",
-  hpp: "cpp",
-  hxx: "cpp",
-  py: "python",
-  pyi: "python",
-  ts: "typescript",
-  tsx: "typescript",
-  mts: "typescript",
-  cts: "typescript",
-  js: "javascript",
-  jsx: "javascript",
-  mjs: "javascript",
-  cjs: "javascript",
-};
+const EXTENSIONS = new Map<string, string>([
+  ["c", "c"],
+  ["cc", "cpp"],
+  ["cpp", "cpp"],
+  ["cxx", "cpp"],
+  ["c++", "cpp"],
+  ["py", "python"],
+  ["pyi", "python"],
+  ["ts", "typescript"],
+  ["tsx", "typescript"],
+  ["mts", "typescript"],
+  ["cts", "typescript"],
+  ["js", "javascript"],
+  ["jsx", "javascript"],
+  ["mjs", "javascript"],
+  ["cjs", "javascript"],
+  ["vue", "vue"],
+]);
+
+/** `.d.ts`, `.d.mts` and `.d.cts` only declare types. */
+const DECLARATION = /\.d\.[mc]?ts$/i;
 
 /** The languages present among `files` (paths, relative or not), sorted. */
 export function languagesOf(files: readonly string[]): string[] {
@@ -44,17 +45,15 @@ export function languagesOf(files: readonly string[]): string[] {
     const name = file.slice(file.lastIndexOf("/") + 1);
     const dot = name.lastIndexOf(".");
     // A leading dot names a hidden file, not an extension.
-    if (dot <= 0) continue;
-    const language = EXTENSIONS[name.slice(dot + 1).toLowerCase()];
+    if (dot <= 0 || DECLARATION.test(name)) continue;
+    const language = EXTENSIONS.get(name.slice(dot + 1).toLowerCase());
     if (language) found.add(language);
   }
   return [...found].sort();
 }
 
 /** Tools that do another's job better, on the plans that include them. */
-const REPLACES: Record<string, string> = {
-  "python-analyzer-pro": "python-analyzer",
-};
+const REPLACES = new Map([["python-analyzer-pro", "python-analyzer"]]);
 
 /**
  * The tools the platform would run on its own for these languages: those the
@@ -72,7 +71,7 @@ export function defaultTools(
       tool.languages.some((language) => present.has(language.toLowerCase())),
   );
   const replaced = new Set(
-    chosen.flatMap((tool) => (REPLACES[tool.id] ? [REPLACES[tool.id]] : [])),
+    chosen.flatMap((tool) => REPLACES.get(tool.id) ?? []),
   );
   return chosen.map((tool) => tool.id).filter((id) => !replaced.has(id));
 }
