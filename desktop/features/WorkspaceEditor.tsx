@@ -1,4 +1,5 @@
 import { msg } from "../i18n";
+import { useTheme } from "../useTheme";
 import {
   forwardRef,
   useEffect,
@@ -44,6 +45,19 @@ import type {
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 loader.config({ monaco });
+
+monaco.editor.defineTheme("ctrace-dark", {
+  base: "vs-dark",
+  inherit: true,
+  rules: [],
+  colors: {},
+});
+monaco.editor.defineTheme("ctrace-light", {
+  base: "vs-light" as unknown as monaco.editor.BuiltinTheme,
+  inherit: true,
+  rules: [],
+  colors: {},
+});
 const diagnosticOwner = "coretrace";
 
 function findingMarkers(model: monaco.editor.ITextModel, findings: Finding[]) {
@@ -411,6 +425,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     );
     const modelPath = (path: string) =>
       `file:///${workspace.id}/${path.split("/").map(encodeURIComponent).join("/")}`;
+    const { resolved } = useTheme();
     const getModel = (path: string) =>
       monaco.editor.getModel(monaco.Uri.parse(modelPath(path)));
     const modelPaths = useRef(new Set<string>());
@@ -1224,7 +1239,7 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                 language={language(tab.path)}
                 defaultValue={tab.content}
                 keepCurrentModel
-                theme="vs-dark"
+                theme={resolved === "light" ? "ctrace-light" : "ctrace-dark"}
                 onMount={mounted}
                 options={{
                   ariaLabel: msg(
