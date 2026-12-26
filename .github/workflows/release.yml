@@ -32,9 +32,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
+      - name: Test Linux package cache verification
+        if: runner.os == 'Linux'
+        run: bash .github/actions/linux-dependencies/test-restore.sh
       - name: Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev
+        uses: ./.github/actions/linux-dependencies
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
@@ -99,7 +102,7 @@ jobs:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - name: Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev
+        uses: ./.github/actions/linux-dependencies
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target

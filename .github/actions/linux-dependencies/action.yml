@@ -1,0 +1,43 @@
+name: Linux desktop dependencies
+description: >
+  Install the system packages Tauri builds against, reusing the .deb files of
+  earlier runs. The Ubuntu mirror a runner gets can serve them at a few dozen
+  kB/s (#119), which turned this step from under a minute into half an hour.
+
+runs:
+  using: composite
+  steps:
+    - name: Plan the install
+      id: plan
+      shell: bash
+      run: |
+        packages="libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev"
+        sudo apt-get update
+        # APT prints the exact archive name (including version and architecture)
+        # and expected digest for each download, independently of the mirror.
+        sudo apt-get --print-uris -y -o Acquire::ForceHash=sha256 install $packages |
+          awk '$4 ~ /^SHA256:/ {print substr($4, 8), $2}' | sort > "$RUNNER_TEMP/apt-plan.txt"
+        echo "packages=$packages" >> "$GITHUB_OUTPUT"
+        echo "hash=$(sha256sum "$RUNNER_TEMP/apt-plan.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/apt-archives
+        key: apt-${{ runner.os }}-${{ runner.arch }}-${{ steps.plan.outputs.hash }}
+        # A previous plan still has most of the packages; apt fetches the rest.
+        restore-keys: apt-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Install
+      shell: bash
+      run: |
+        cache=~/.cache/apt-archives
+        mkdir -p "$cache"
+        archives=$(mktemp -d)
+        chmod 755 "$archives"
+        bash "$GITHUB_ACTION_PATH/restore.sh" "$cache" "$archives" < "$RUNNER_TEMP/apt-plan.txt"
+        sudo apt-get install -y -o Dir::Cache::archives="$archives" -o APT::Keep-Downloaded-Packages=true ${{ steps.plan.outputs.packages }}
+        # Keep only verified archives and new downloads from this install.
+        rm -f "$cache"/*.deb
+        if compgen -G "$archives/*.deb" > /dev/null; then
+          cp "$archives"/*.deb "$cache"/
+        fi
