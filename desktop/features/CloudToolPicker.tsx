@@ -109,7 +109,7 @@ export function useToolSelection(
   // An emptied list is a choice even where nothing was preselected: sending
   // no ids would hand the run back to the platform, which picks its own tools.
   const edited =
-    chosen !== null && (selected.length === 0 || !sameIds(selected, defaults));
+    chosen !== null && (chosen.length === 0 || !sameIds(selected, defaults));
 
   return {
     selected,

@@ -302,6 +302,32 @@ it("lets the platform choose when there is no catalogue to pick from", async () 
   expect(runAnalysis).toHaveBeenCalledWith("cloud", undefined, []);
 });
 
+it("keeps automatic mode when the catalogue for a saved choice is unavailable", async () => {
+  localStorage.setItem(
+    "coretrace.cloudTools:/work/alpha",
+    JSON.stringify(["python-analyzer"]),
+  );
+  const runAnalysis = launch([]);
+  await userEvent.click(send());
+  expect(runAnalysis).toHaveBeenCalledWith("cloud", undefined, []);
+});
+
+it("keeps automatic mode when the last saved tool is locked and no defaults match", async () => {
+  localStorage.setItem(
+    "coretrace.cloudTools:/work/alpha",
+    JSON.stringify(["stack-analyzer"]),
+  );
+  vi.mocked(desktop.allFiles).mockResolvedValue({
+    paths: ["README.md"],
+    partial: false,
+  });
+  const runAnalysis = launch();
+  await waitFor(() => expect(picker().disabled).toBe(false));
+  expect(box("stack-analyzer")).toHaveProperty("checked", false);
+  await userEvent.click(send());
+  expect(runAnalysis).toHaveBeenCalledWith("cloud", undefined, []);
+});
+
 it("remembers the choice for the folder the next time it is analysed", async () => {
   vi.mocked(desktop.allFiles).mockResolvedValue({
     paths: ["src/main.c"],
