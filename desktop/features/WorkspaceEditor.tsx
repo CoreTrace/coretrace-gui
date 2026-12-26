@@ -660,6 +660,40 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       window.addEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onKey);
     }, []);
+    useEffect(() => {
+      if (!visible || tabs.length < 2) return;
+      const onKey = (event: KeyboardEvent) => {
+        if (
+          (event.key !== "Tab" && event.code !== "Tab") ||
+          !event.ctrlKey ||
+          event.metaKey ||
+          event.altKey ||
+          event.defaultPrevented ||
+          rootRef.current?.closest("[hidden]") ||
+          (event.target instanceof Element &&
+            event.target.closest("dialog[open]"))
+        )
+          return;
+        const index = tabs.findIndex((tab) => tab.path === active);
+        if (index < 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const next =
+          (index + (event.shiftKey ? -1 : 1) + tabs.length) % tabs.length;
+        const target = tabs[next];
+        if (!target) return;
+        setActive(target.path);
+        const list = rootRef.current?.querySelector('[role="tablist"]');
+        if (list?.contains(document.activeElement)) {
+          list
+            .querySelectorAll<HTMLButtonElement>('[role="tab"]')
+            [next]?.focus();
+        }
+      };
+      // Capture before Monaco dispatches shortcuts shared by all mounted editors.
+      window.addEventListener("keydown", onKey, true);
+      return () => window.removeEventListener("keydown", onKey, true);
+    }, [active, tabs, visible]);
     const matches = useMemo(() => {
       if (!quickOpen || !visible || !allFiles) return [];
       const needle = query.trim().toLowerCase();

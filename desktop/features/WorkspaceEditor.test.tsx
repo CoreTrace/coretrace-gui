@@ -389,30 +389,31 @@ it("updates dirtiness without reading full text on each edit", async () => {
   expect(dirty.mock.calls).toEqual([[false], [true]]);
 });
 
+function roots(visible: string, paths = ["main.ts"]) {
+  return (
+    <ConfirmProvider>
+      {["a", "b"].map((id) => (
+        <div key={id} hidden={id !== visible}>
+          <WorkspaceEditor
+            workspace={{ id, name: id, path: `C:/${id}` }}
+            restore={{ paths, active: "main.ts" }}
+            visible={id === visible}
+            dirtyChanged={vi.fn()}
+            run={vi.fn()}
+            busy={false}
+            notify={vi.fn()}
+          />
+        </div>
+      ))}
+    </ConfirmProvider>
+  );
+}
+
 it("routes the save shortcut to the visible root after switching back", async () => {
   vi.mocked(desktop.save).mockImplementation(async (_id, _path, content) => ({
     content,
     revision: "saved",
   }));
-  function roots(visible: string) {
-    return (
-      <ConfirmProvider>
-        {["a", "b"].map((id) => (
-          <div key={id} hidden={id !== visible}>
-            <WorkspaceEditor
-              workspace={{ id, name: id, path: `C:/${id}` }}
-              restore={{ paths: ["main.ts"], active: "main.ts" }}
-              visible={id === visible}
-              dirtyChanged={vi.fn()}
-              run={vi.fn()}
-              busy={false}
-              notify={vi.fn()}
-            />
-          </div>
-        ))}
-      </ConfirmProvider>
-    );
-  }
   const { rerender } = render(roots("a"));
   let buffer = await screen.findByRole("textbox", { name: "Editor buffer" });
   fireEvent.change(buffer, { target: { value: "draft a" } });
@@ -811,4 +812,143 @@ it("opens verified bytes and keeps the editor on its current report when a tab r
       }) as HTMLTextAreaElement
     ).value,
   ).toBe("verified content");
+});
+
+/** The editor with `names` open, the last one active, as a reader leaves it
+    after opening them one by one. `hidden` puts it behind another page. */
+async function withOpenFiles(names: string[], hidden = false) {
+  vi.mocked(desktop.files).mockResolvedValue({
+    entries: names.map((name) => ({ name, path: name, directory: false })),
+    total: names.length,
+  });
+  render(
+    <ConfirmProvider>
+      <div hidden={hidden}>
+        <WorkspaceEditor
+          workspace={{ id: "workspace-1", name: "project", path: "C:/project" }}
+          dirtyChanged={vi.fn()}
+          run={vi.fn()}
+          busy={false}
+          notify={vi.fn()}
+        />
+      </div>
+    </ConfirmProvider>,
+  );
+  for (const name of names) {
+    fireEvent.click(await screen.findByRole("treeitem", { name, hidden }));
+    await waitFor(() =>
+      expect(selectedTab(hidden)?.textContent).toContain(name),
+    );
+  }
+}
+const selectedTab = (hidden = false) =>
+  screen
+    .queryAllByRole("tab", { hidden })
+    .find((tab) => tab.getAttribute("aria-selected") === "true");
+/** Presses Ctrl+Tab where focus is; true when the page let it through. */
+const ctrlTab = (options: KeyboardEventInit = {}) =>
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Tab",
+    ctrlKey: true,
+    ...options,
+  });
+
+it("switches open files with Ctrl+Tab and Ctrl+Shift+Tab, wrapping at the ends", async () => {
+  await withOpenFiles(["a.ts", "b.ts", "c.ts"]);
+  expect(selectedTab()?.textContent).toContain("c.ts");
+
+  ctrlTab();
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
+  ctrlTab();
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("b.ts"));
+  ctrlTab({ shiftKey: true });
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
+  ctrlTab({ shiftKey: true });
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("c.ts"));
+});
+
+it("keeps focus where it is and lets nothing else handle the shortcut", async () => {
+  await withOpenFiles(["a.ts", "b.ts"]);
+  const tree = screen.getByRole("treeitem", { name: "a.ts" });
+  tree.focus();
+  // Prevented: no tab character and no move to the next control.
+  expect(ctrlTab()).toBe(false);
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
+  expect(document.activeElement).toBe(tree);
+});
+
+it("moves focus with the selection when it is on the tab bar", async () => {
+  await withOpenFiles(["a.ts", "b.ts"]);
+  selectedTab()?.focus();
+  ctrlTab();
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
+  expect(document.activeElement).toBe(selectedTab());
+});
+
+it("does nothing with a single open file, or none", async () => {
+  await withOpenFiles(["a.ts"]);
+  expect(ctrlTab()).toBe(true);
+  expect(ctrlTab({ shiftKey: true })).toBe(true);
+  expect(selectedTab()?.textContent).toContain("a.ts");
+  cleanup();
+
+  await withOpenFiles([]);
+  expect(ctrlTab()).toBe(true);
+  expect(selectedTab()).toBeUndefined();
+});
+
+it("leaves Cmd+Tab and Ctrl+Alt+Tab to the system", async () => {
+  await withOpenFiles(["a.ts", "b.ts"]);
+  expect(ctrlTab({ ctrlKey: false, metaKey: true })).toBe(true);
+  expect(ctrlTab({ altKey: true })).toBe(true);
+  expect(selectedTab()?.textContent).toContain("b.ts");
+});
+
+it("ignores the shortcut while the editor page is hidden", async () => {
+  await withOpenFiles(["a.ts", "b.ts"], true);
+  expect(ctrlTab()).toBe(true);
+  expect(selectedTab(true)?.textContent).toContain("b.ts");
+});
+
+it("leaves shortcuts in the quick-open dialog alone", async () => {
+  vi.mocked(desktop.allFiles).mockResolvedValue({ paths: [], partial: false });
+  await withOpenFiles(["a.ts", "b.ts"]);
+  fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+  const input = await screen.findByRole("combobox", { name: "Nom du fichier" });
+  input.focus();
+  expect(ctrlTab()).toBe(true);
+  expect(selectedTab()?.textContent).toContain("b.ts");
+});
+
+it("cycles only the visible workspace before Monaco handles the shortcut", async () => {
+  const paths = ["other.ts", "third.ts", "main.ts"];
+  const { rerender } = render(roots("a", paths));
+  await screen.findByRole("tab", { name: "main.ts", selected: true });
+  rerender(roots("b", paths));
+  await screen.findByRole("tab", { name: "main.ts", selected: true });
+  rerender(roots("a", paths));
+
+  const buffer = screen.getByRole("textbox", { name: "Editor buffer" });
+  buffer.focus();
+  const monacoKeydown = vi.fn((event: Event) => event.preventDefault());
+  buffer.addEventListener("keydown", monacoKeydown);
+  expect(ctrlTab()).toBe(false);
+  expect(selectedTab()?.textContent).toContain("other.ts");
+  ctrlTab({ shiftKey: true });
+  expect(selectedTab()?.textContent).toContain("main.ts");
+  ctrlTab({ shiftKey: true });
+  expect(selectedTab()?.textContent).toContain("third.ts");
+  expect(monacoKeydown).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(buffer);
+  rerender(roots("b", paths));
+  expect(selectedTab()?.textContent).toContain("main.ts");
+});
+
+it("recognises Shift+Tab by its physical key whatever the platform calls it", async () => {
+  await withOpenFiles(["a.ts", "b.ts", "c.ts"]);
+  // GTK names Shift+Tab ISO_Left_Tab; the physical key is still Tab.
+  expect(ctrlTab({ key: "ISO_Left_Tab", code: "Tab", shiftKey: true })).toBe(
+    false,
+  );
+  await waitFor(() => expect(selectedTab()?.textContent).toContain("b.ts"));
 });
