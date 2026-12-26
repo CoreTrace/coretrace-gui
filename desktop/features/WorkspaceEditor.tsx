@@ -1184,9 +1184,11 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
                             : event.key === "End"
                               ? tabs.length - 1
                               : -1;
-                    if (next < 0) return;
+                    // -1 (another key) has no tab either.
+                    const tab = tabs[next];
+                    if (!tab) return;
                     event.preventDefault();
-                    setActive(tabs[next].path);
+                    setActive(tab.path);
                     rootRef.current
                       ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
                       [next]?.focus();

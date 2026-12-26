@@ -7,8 +7,10 @@
 | 6.x (Tauri desktop, `main`)   | Yes       |
 | 5.x and earlier (Electron)    | No        |
 
-Only the latest 6.x pre-release receives fixes. The Electron implementation kept in
-`src/` is reference code: it is not built, shipped or patched.
+Only the latest 6.x pre-release receives fixes. The 5.x Electron implementation has
+been removed from the tree and is not built, shipped or patched; it remains in git
+history, as the [migration guide](docs/tauri-migration.md#migration-and-rollback)
+describes.
 
 ## Reporting a vulnerability
 

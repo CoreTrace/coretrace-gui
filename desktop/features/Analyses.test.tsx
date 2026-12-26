@@ -13,6 +13,7 @@ import { desktop } from "../bridge";
 import type { CloudModel } from "../useCloud";
 import type { CloudRunModel } from "../useCloudRun";
 import type { Job, LocalResult, LocalRun } from "../types";
+import { at } from "../testing";
 vi.mock("../bridge", () => ({
   desktop: {
     analyseCloud: vi.fn(),
@@ -81,7 +82,6 @@ function form(
         openFinding={vi.fn()}
         local={local}
         localRunning={false}
-        openWorkspace={vi.fn()}
         newAnalysis={vi.fn()}
         cloudRun={idleRun}
         localHistory={[]}
@@ -191,14 +191,15 @@ it("reuses the idempotency key on retry after an uncertain network failure", asy
     await waitFor(() => expect(notify).toHaveBeenCalledTimes(count));
   }
   const calls = vi.mocked(desktop.analyseCloud).mock.calls;
-  expect(calls[0].slice(0, 5)).toEqual([
+  const [first, second] = [at(calls, 0), at(calls, 1)];
+  expect(first.slice(0, 5)).toEqual([
     "alpha",
     "installation",
     "repo",
     "main",
     false,
   ]);
-  expect(calls[0][5]).toBe(calls[1][5]);
+  expect(first[5]).toBe(second[5]);
 });
 it("renders report messages as text and sends a location to the editor", async () => {
   const open = vi.fn();
@@ -418,7 +419,6 @@ it("shows a fast report while a slow one is pending and retries only the failed 
         openFinding={vi.fn()}
         local={null}
         localRunning={false}
-        openWorkspace={vi.fn()}
         newAnalysis={vi.fn()}
         cloudRun={idleRun}
         localHistory={[]}
@@ -470,7 +470,6 @@ it("the one button starts whatever analysis the application decides", async () =
         openFinding={vi.fn()}
         local={null}
         localRunning={false}
-        openWorkspace={vi.fn()}
         workspaceRoot="/work"
         newAnalysis={newAnalysis}
         cloudRun={idleRun}
@@ -586,7 +585,6 @@ it("reuses a report within an account and organisation and refreshes it across e
         openFinding={vi.fn()}
         local={null}
         localRunning={false}
-        openWorkspace={vi.fn()}
         newAnalysis={vi.fn()}
         cloudRun={idleRun}
         localHistory={[]}
@@ -675,37 +673,37 @@ it("reveals local and organization history in independent batches of ten", async
 
   expect(local()).toHaveLength(10);
   expect(organization()).toHaveLength(10);
-  expect(local()[0].textContent).toContain("Local entry 1");
-  expect(organization()[0].textContent).toContain("Cloud entry 1");
-  expect(local()[0].querySelector(".outcome-badge.success")?.textContent).toBe(
-    "Terminée",
-  );
+  expect(at(local(), 0).textContent).toContain("Local entry 1");
+  expect(at(organization(), 0).textContent).toContain("Cloud entry 1");
   expect(
-    organization()[0].querySelector(".outcome-badge.findings")?.textContent,
+    at(local(), 0).querySelector(".outcome-badge.success")?.textContent,
+  ).toBe("Terminée");
+  expect(
+    at(organization(), 0).querySelector(".outcome-badge.findings")?.textContent,
   ).toBe("Problèmes détectés");
 
-  more()[0].focus();
+  at(more(), 0).focus();
   await user.keyboard("{Enter}");
   expect(local()).toHaveLength(12);
   expect(organization()).toHaveLength(10);
-  expect(document.activeElement).toBe(local()[10]);
+  expect(document.activeElement).toBe(at(local(), 10));
   await user.keyboard("{Enter}");
   expect(showLocalRun).toHaveBeenCalledWith(localHistory[10]);
 
-  await user.click(more()[0]);
+  await user.click(at(more(), 0));
   expect(organization()).toHaveLength(20);
-  expect(document.activeElement).toBe(organization()[10]);
-  await user.click(more()[0]);
+  expect(document.activeElement).toBe(at(organization(), 10));
+  await user.click(at(more(), 0));
   expect(organization()).toHaveLength(23);
   expect(more()).toHaveLength(0);
-  expect(document.activeElement).toBe(organization()[20]);
+  expect(document.activeElement).toBe(at(organization(), 20));
   await user.keyboard("{Enter}");
   expect(select).toHaveBeenCalledWith(jobs[20]);
 
   const filter = screen.getByRole("textbox", { name: "Filtrer par dépôt" });
   await user.type(filter, "Cloud entry 23");
   expect(organization()).toHaveLength(1);
-  expect(organization()[0].textContent).toContain("Cloud entry 23");
+  expect(at(organization(), 0).textContent).toContain("Cloud entry 23");
   await user.clear(filter);
   expect(organization()).toHaveLength(10);
   expect(local()).toHaveLength(12);

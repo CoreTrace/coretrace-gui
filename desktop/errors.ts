@@ -63,7 +63,7 @@ export function translateError(text: string): string {
   if (ignoreRule)
     return msg(
       "Règle d’exclusion d’envoi invalide à la ligne {0}.",
-      ignoreRule[1],
+      ignoreRule[1] ?? "",
     );
   if (trimmed === "Cannot compile cloud upload ignore rules.") {
     return msg("Impossible de compiler les règles d’exclusion d’envoi.");
@@ -75,7 +75,7 @@ export function translateError(text: string): string {
   if (target) {
     return msg(
       "Aucun paquet ctrace officiel pour {0}. Choisissez un exécutable compatible installé dans les paramètres.",
-      target[1],
+      target[1] ?? "",
     );
   }
   const divider = trimmed.indexOf(" :");
@@ -89,7 +89,11 @@ export function translateError(text: string): string {
   if (exact) return exact;
   const files = /^(\d+) of (\d+) file\(s\) analysed\.$/.exec(trimmed);
   if (files)
-    return msg("{0} fichier(s) analysé(s) sur {1}.", files[1], files[2]);
+    return msg(
+      "{0} fichier(s) analysé(s) sur {1}.",
+      files[1] ?? "",
+      files[2] ?? "",
+    );
   for (const [head, translated] of Object.entries(t.prefixes)) {
     if (trimmed.startsWith(head)) {
       const detail = trimmed.slice(head.length).trim();
