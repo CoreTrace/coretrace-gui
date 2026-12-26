@@ -215,12 +215,13 @@ export default function App() {
             openTabs.current[folder.id] = tabs;
           }
         }
-        if (session.workspaces.length) {
+        const [fallback] = session.workspaces;
+        if (fallback) {
           setWorkspaces(session.workspaces);
           const first =
             session.workspaces.find(
               (folder) => folder.path === context.active,
-            ) ?? session.workspaces[0];
+            ) ?? fallback;
           setWorkspace(first);
           activeWorkspace.current = first.id;
         }
@@ -603,8 +604,9 @@ export default function App() {
       setMessage(errorMessage(e));
     }
   };
-  const openFolder = async () => {
-    if (!(await canSwitch())) return;
+  /** The folder now open; null or undefined when nothing was opened. */
+  const openFolder = async (): Promise<Workspace | null | undefined> => {
+    if (!(await canSwitch())) return undefined;
     setBusy(msg("Ouverture du dossier…"));
     try {
       const next = await desktop.chooseWorkspace();
@@ -612,6 +614,7 @@ export default function App() {
       return next;
     } catch (e) {
       setMessage(errorMessage(e));
+      return undefined;
     } finally {
       setBusy("");
     }
@@ -1437,9 +1440,6 @@ export default function App() {
               }
               login={() => setLogin(true)}
               showLocalRun={(run) => void showLocalRun(run)}
-              openWorkspace={() =>
-                workspace ? setPage("workspace") : void openFolder()
-              }
             />
           </div>
           {page === "settings" && (
