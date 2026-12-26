@@ -29,8 +29,9 @@ function detect(): Language {
     // The chosen language can still be used for this session.
   }
   for (const tag of globalThis.navigator?.languages ?? []) {
-    const base = tag.split("-")[0].toLowerCase();
-    if (supported(base)) return base;
+    const [base = tag] = tag.split("-");
+    const language = base.toLowerCase();
+    if (supported(language)) return language;
   }
   return "en";
 }
@@ -60,9 +61,10 @@ if (typeof document !== "undefined") document.documentElement.lang = current;
 /** French is the source language. Named UI strings are translated before
  * interpolation, so paths, source excerpts and tool output stay verbatim. */
 export function msg(source: string, ...values: (string | number)[]): string {
-  const pattern = Object.hasOwn(catalogs[current], source)
-    ? catalogs[current][source]
-    : source;
+  const catalog = catalogs[current];
+  // Own keys only: "constructor" and friends are not translations.
+  const pattern =
+    (Object.hasOwn(catalog, source) ? catalog[source] : undefined) ?? source;
   return values.length
     ? pattern.replace(/\{(\d+)\}/g, (token, index) =>
         String(values[index] ?? token),

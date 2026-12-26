@@ -21,6 +21,7 @@ import { workspaceLabel } from "../pathLabels";
 import { ConfirmProvider } from "../components/Dialog";
 import { desktop } from "../bridge";
 import type { Document, WorkspaceDiagnostics } from "../types";
+import { at } from "../testing";
 
 vi.mock("../bridge", () => ({
   desktop: {
@@ -95,7 +96,7 @@ vi.mock("@monaco-editor/react", () => ({
         getLineCount: () => model.value.split("\n").length,
         getLineFirstNonWhitespaceColumn: () => 1,
         getLineMaxColumn: (line = 1) =>
-          model.value.split("\n")[line - 1].length + 1,
+          at(model.value.split("\n"), line - 1).length + 1,
         setValue: (text: string) => {
           model.value = text;
           model.version++;
@@ -297,7 +298,7 @@ it("uses valid report columns and clamps ranges to the model", async () => {
     revision: "revision-1",
   });
   vi.mocked(desktop.verifyDiagnosticFile).mockResolvedValue(true);
-  const finding = diagnostics.findings[0];
+  const finding = at(diagnostics.findings, 0);
   await openEditor({
     runId: "latest",
     findings: [
@@ -558,8 +559,8 @@ it("disposes closed models and leaves other open models available", async () => 
     </ConfirmProvider>,
   );
   const items = await screen.findAllByRole("treeitem");
-  await userEvent.click(items[0]);
-  await userEvent.click(items[1]);
+  await userEvent.click(at(items, 0));
+  await userEvent.click(at(items, 1));
   expect(models.size).toBe(2);
   expect(screen.getByRole("tab", { name: "src/main.ts" })).toBeDefined();
   await userEvent.click(

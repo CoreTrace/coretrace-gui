@@ -9,6 +9,7 @@ import {
   workspaceRelativePath,
 } from "./model";
 import type { Job, Limits } from "./types";
+import { at } from "./testing";
 
 describe("platform projections", () => {
   it("never invents period spend from policy ceilings or missing fields", () => {
@@ -51,7 +52,7 @@ describe("platform projections", () => {
     } as Job;
     expect(billed(job)).toBe(13);
     expect(duration(job)).toBe("14 s");
-    delete job.runs[1].finished_at;
+    delete at(job.runs, 1).finished_at;
     expect(duration(job)).toBe("—");
   });
 });
@@ -236,8 +237,8 @@ it("says which machine ran the tool", () => {
       },
     ],
   });
-  expect(parseFindings(sarif, "ctrace", "cloud")[0].origin).toBe("cloud");
-  expect(parseFindings(sarif, "ctrace", "local")[0].origin).toBe("local");
+  expect(at(parseFindings(sarif, "ctrace", "cloud"), 0).origin).toBe("cloud");
+  expect(at(parseFindings(sarif, "ctrace", "local"), 0).origin).toBe("local");
 });
 
 it("takes a job's cost from the job, not from runs the listing never sends", () => {
@@ -308,7 +309,7 @@ it("keeps a file-only finding separate from a reported line one", () => {
       },
     ],
   };
-  expect(parseFindings(JSON.stringify(sarif))[0].line).toBeUndefined();
+  expect(at(parseFindings(JSON.stringify(sarif)), 0).line).toBeUndefined();
 });
 
 it("preserves valid SARIF ranges and drops malformed columns", () => {

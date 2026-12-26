@@ -21,7 +21,7 @@ import { ToolCoverage, invalidateCoverage } from "../components/ToolCoverage";
 import { downloadSize } from "../launch";
 import type { CloudModel } from "../useCloud";
 import { roleLabel } from "../model";
-import type { Me, Member, ToolStatus } from "../types";
+import type { Me, Member } from "../types";
 import { version } from "../../package.json";
 
 function CloudUploadSettings() {
