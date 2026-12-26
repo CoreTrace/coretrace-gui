@@ -140,7 +140,11 @@ vi.mock("monaco-editor/esm/vs/editor/editor.api", () => ({
   },
   Uri: { parse: (uri: string) => uri },
   MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
-  editor: { getModel: (uri: string) => models.get(uri), setModelMarkers },
+  editor: {
+    getModel: (uri: string) => models.get(uri),
+    setModelMarkers,
+    defineTheme: vi.fn(),
+  },
 }));
 vi.mock("monaco-editor/esm/vs/basic-languages/monaco.contribution", () => ({}));
 vi.mock("monaco-editor/esm/vs/editor/editor.worker?worker", () => ({

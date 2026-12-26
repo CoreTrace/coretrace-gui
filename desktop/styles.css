@@ -21,7 +21,139 @@
   --muted: #8c8c8c;
   --text-faint: #525252;
   --accent: #e53935;
+  --accent-dark: #bd2926;
+  --accent-dark-hover: #c62828;
+  --accent-glow: #e5393526;
+  --accent-mark: #ed6865;
+  --surface-selected: #472525;
+  --border-selected: #a34b4b;
+  --action-hover-bg: #342525;
+  --brand-accent: #ffaaa7;
+  --brand-surface: #472525;
+  --connection-banner-bg: #321d1d66;
+  --connection-banner-border: #603030;
+  --connection-banner-button-bg: #472525;
+  --connection-banner-button-border: #794040;
+  --shadow-toast: 0 10px 35px #0008;
+  --shadow-dialog: 0 25px 90px #0008;
+  --backdrop-bg: #0c0c0cb3;
+  --badge-danger-color: #ffaaa7;
+  --outcome-success-color: #b7f4ce;
+  --outcome-success-bg: #19362a;
+  --outcome-success-border: #467f63;
+  --outcome-findings-color: #ffcfad;
+  --outcome-findings-bg: #46291e;
+  --outcome-findings-border: #a76c47;
+  --outcome-warning-color: #ffe5a0;
+  --outcome-warning-bg: #3c3017;
+  --outcome-warning-border: #97772f;
+  --outcome-failure-color: #ffbfc2;
+  --outcome-failure-bg: #46272d;
+  --outcome-failure-border: #a55f69;
+  --outcome-cancelled-color: #d7d2dd;
+  --outcome-cancelled-bg: #333038;
+  --outcome-cancelled-border: #77707e;
+  --outcome-pending-color: #e6ccff;
+  --outcome-pending-bg: #38294b;
+  --outcome-pending-border: #8465a8;
+  --outcome-active-color: #c1e2ff;
+  --outcome-active-bg: #25364a;
+  --outcome-active-border: #527da5;
+  --operation-bg: #1d3b34;
+  --operation-border: #3a5f52;
+  --operation-text: #c9f5e4;
+  --tool-probe-absent: #ffaaa7;
+  --tool-probe-found: #c9f5e4;
+  --pill-connected-color: #c9f5e4;
+  --pill-connected-border: #2f6f5c;
+  --pill-connected-bg: #1d3b34;
+  --mark-error-color: #ff8a8a;
+  --mark-error-bg: #3a1f1f;
+  --mark-error-border: #7f3535;
+  --mark-warning-color: #f3c969;
+  --mark-warning-bg: #3a301a;
+  --mark-warning-border: #7a5d20;
+  --mark-info-color: #8ab4ff;
+  --mark-info-bg: #1f2a3a;
+  --mark-info-border: #35507f;
+  --error-text: #ffaaa7;
+  --shadow-menu: 0 12px 28px #00000066;
   --panel: var(--surface);
+}
+
+/* Light theme palette. Mirrors the dark semantic structure with accessible
+   contrast on a light background while keeping the CoreTrace red accent. */
+:root[data-theme="light"] {
+  --bg-deep: #fafafa;
+  --bg: #ffffff;
+  --sidebar: #f5f5f5;
+  --surface: #ffffff;
+  --surface-2: #f2f2f2;
+  --surface-3: #e5e5e5;
+  --line: #d4d4d4;
+  --line-strong: #c9c9c9;
+  --line-hover: #a8a8a8;
+  --text: #1a1a1a;
+  --text-2: #4d4d4d;
+  --muted: #686868;
+  --text-faint: #999999;
+  --accent-dark: #c0392b;
+  --accent-dark-hover: #a83222;
+  --accent-glow: #f8d7da;
+  --accent-mark: #d2443d;
+  --surface-selected: #fdeaea;
+  --border-selected: #c0392b;
+  --action-hover-bg: #ffe6e6;
+  --brand-accent: #e0807d;
+  --brand-surface: #fdeaea;
+  --connection-banner-bg: #fdecea;
+  --connection-banner-border: #e0a0a8;
+  --connection-banner-button-bg: #fdeaea;
+  --connection-banner-button-border: #c0392b;
+  --shadow-toast: 0 10px 35px #00000026;
+  --shadow-dialog: 0 25px 90px #00000026;
+  --backdrop-bg: #0000004d;
+  --badge-danger-color: #c0392b;
+  --outcome-success-color: #1e7a46;
+  --outcome-success-bg: #e9f7ef;
+  --outcome-success-border: #a3d9bc;
+  --outcome-findings-color: #9a4a1e;
+  --outcome-findings-bg: #fdf0e6;
+  --outcome-findings-border: #e0b28c;
+  --outcome-warning-color: #8a6d1d;
+  --outcome-warning-bg: #fdf6e3;
+  --outcome-warning-border: #e5c88c;
+  --outcome-failure-color: #a33c48;
+  --outcome-failure-bg: #fdecea;
+  --outcome-failure-border: #e0a0a8;
+  --outcome-cancelled-color: #6b6478;
+  --outcome-cancelled-bg: #f0eef2;
+  --outcome-cancelled-border: #c9c3d6;
+  --outcome-pending-color: #6b4fa1;
+  --outcome-pending-bg: #f3eef9;
+  --outcome-pending-border: #bda6e0;
+  --outcome-active-color: #2c5f8f;
+  --outcome-active-bg: #e7f0f8;
+  --outcome-active-border: #9ac4e6;
+  --operation-bg: #e9f7ef;
+  --operation-border: #a3d9bc;
+  --operation-text: #1e7a46;
+  --tool-probe-absent: #c0392b;
+  --tool-probe-found: #1e7a46;
+  --pill-connected-color: #1e7a46;
+  --pill-connected-border: #1e7a46;
+  --pill-connected-bg: #e9f7ef;
+  --mark-error-color: #c0392b;
+  --mark-error-bg: #fdecea;
+  --mark-error-border: #e0a0a8;
+  --mark-warning-color: #8a6d1d;
+  --mark-warning-bg: #fdf6e3;
+  --mark-warning-border: #e5c88c;
+  --mark-info-color: #2c5f8f;
+  --mark-info-bg: #e7f0f8;
+  --mark-info-border: #9ac4e6;
+  --error-text: #c0392b;
+  --shadow-menu: 0 12px 28px #0000004d;
 }
 * {
   box-sizing: border-box;
@@ -149,14 +281,14 @@ small,
   min-width: 0;
 }
 .primary {
-  background: #bd2926;
-  border-color: #bd2926;
+  background: var(--accent-dark);
+  border-color: var(--accent-dark);
   color: #fff;
   font-weight: 600;
 }
 .primary:hover:not(:disabled) {
-  background: #c62828;
-  border-color: #c62828;
+  background: var(--accent-dark-hover);
+  border-color: var(--accent-dark-hover);
 }
 .icon {
   padding: 6px;
@@ -482,15 +614,15 @@ small,
   place-items: center;
   width: 110px;
   height: 110px;
-  color: #ed6865;
-  background: radial-gradient(ellipse, #e5393526, transparent 68%);
+  color: var(--accent-mark);
+  background: radial-gradient(ellipse, var(--accent-glow), transparent 68%);
   transform: rotate(-8deg);
 }
 .connection-banner {
   padding: 16px 19px;
-  border: 1px solid #603030;
+  border: 1px solid var(--connection-banner-border);
   border-radius: 8px;
-  background: #321d1d66;
+  background: var(--connection-banner-bg);
   display: flex;
   align-items: center;
   gap: 20px;
@@ -507,9 +639,9 @@ small,
 }
 .connection-banner button {
   flex-shrink: 0;
-  background: #472525;
+  background: var(--connection-banner-button-bg);
   font-size: 12px;
-  border-color: #794040;
+  border-color: var(--connection-banner-button-border);
 }
 .action-grid {
   display: grid;
@@ -532,8 +664,8 @@ small,
   gap: 12px;
 }
 .action-card:hover:not(:disabled) {
-  background: linear-gradient(140deg, #342525, var(--surface));
-  border-color: #a34b4b;
+  background: linear-gradient(140deg, var(--action-hover-bg), var(--surface));
+  border-color: var(--border-selected);
 }
 .action-icon {
   width: 40px;
@@ -545,8 +677,8 @@ small,
   margin-bottom: 3px;
 }
 .brand-accent {
-  color: #ffaaa7;
-  background: #472525;
+  color: var(--brand-accent);
+  background: var(--brand-surface);
 }
 .action-card strong {
   font-size: 14px;
@@ -614,7 +746,7 @@ small,
 .meter > span {
   display: block;
   height: 100%;
-  background: #e53935;
+  background: var(--accent);
 }
 .job-rows {
   border: 1px solid var(--line);
@@ -698,7 +830,7 @@ small,
 .badge.rejected {
   background: var(--surface-2);
   border-color: var(--line-strong);
-  color: #ffaaa7;
+  color: var(--badge-danger-color);
 }
 .badge.running,
 .badge.queued {
@@ -706,39 +838,39 @@ small,
   background: var(--surface-3);
 }
 .outcome-badge.success {
-  color: #b7f4ce;
-  background: #19362a;
-  border-color: #467f63;
+  color: var(--outcome-success-color);
+  background: var(--outcome-success-bg);
+  border-color: var(--outcome-success-border);
 }
 .outcome-badge.findings {
-  color: #ffcfad;
-  background: #46291e;
-  border-color: #a76c47;
+  color: var(--outcome-findings-color);
+  background: var(--outcome-findings-bg);
+  border-color: var(--outcome-findings-border);
 }
 .outcome-badge.warning {
-  color: #ffe5a0;
-  background: #3c3017;
-  border-color: #97772f;
+  color: var(--outcome-warning-color);
+  background: var(--outcome-warning-bg);
+  border-color: var(--outcome-warning-border);
 }
 .outcome-badge.failure {
-  color: #ffbfc2;
-  background: #46272d;
-  border-color: #a55f69;
+  color: var(--outcome-failure-color);
+  background: var(--outcome-failure-bg);
+  border-color: var(--outcome-failure-border);
 }
 .outcome-badge.cancelled {
-  color: #d7d2dd;
-  background: #333038;
-  border-color: #77707e;
+  color: var(--outcome-cancelled-color);
+  background: var(--outcome-cancelled-bg);
+  border-color: var(--outcome-cancelled-border);
 }
 .outcome-badge.pending {
-  color: #e6ccff;
-  background: #38294b;
-  border-color: #8465a8;
+  color: var(--outcome-pending-color);
+  background: var(--outcome-pending-bg);
+  border-color: var(--outcome-pending-border);
 }
 .outcome-badge.active {
-  color: #c1e2ff;
-  background: #25364a;
-  border-color: #527da5;
+  color: var(--outcome-active-color);
+  background: var(--outcome-active-bg);
+  border-color: var(--outcome-active-border);
 }
 .history-more {
   margin-top: 12px;
@@ -776,7 +908,7 @@ small,
   font-size: 13px;
 }
 .empty > svg {
-  color: #ed6865;
+  color: var(--accent-mark);
   margin-bottom: 5px;
 }
 .centered {
@@ -820,7 +952,7 @@ small,
   margin: 17px 0;
 }
 .error {
-  color: #ffaaa7;
+  color: var(--error-text);
   font-size: 13px;
   padding: 10px 0;
   overflow-wrap: anywhere;
@@ -844,7 +976,7 @@ small,
 }
 .repository-card > .inline {
   justify-content: space-between;
-  color: #ed6865;
+  color: var(--accent-mark);
 }
 .repository-card h3 {
   margin: 25px 0 9px;
@@ -888,7 +1020,7 @@ small,
   border-left-color: var(--muted);
 }
 .finding.error {
-  border-left-color: #e53935;
+  border-left-color: var(--accent);
   color: inherit;
 }
 .finding p {
@@ -1090,7 +1222,7 @@ summary {
   white-space: nowrap;
 }
 .tree-row.selected {
-  background: #472525;
+  background: var(--surface-selected);
   color: var(--text);
 }
 .tree-indent {
@@ -1146,7 +1278,7 @@ summary {
 }
 .editor-tab.active {
   background: var(--surface-2);
-  border-top: 2px solid #e53935;
+  border-top: 2px solid var(--accent);
 }
 .editor-toolbar {
   display: flex;
@@ -1235,7 +1367,7 @@ summary {
   background: var(--surface-2);
   padding: 14px 16px;
   border-radius: 8px;
-  box-shadow: 0 10px 35px #0008;
+  box-shadow: var(--shadow-toast);
   max-width: 700px;
   min-width: 320px;
   z-index: 30;
@@ -1252,10 +1384,10 @@ dialog {
   border-radius: 12px;
   padding: 25px;
   width: min(510px, 90vw);
-  box-shadow: 0 25px 90px #0008;
+  box-shadow: var(--shadow-dialog);
 }
 dialog::backdrop {
-  background: #0c0c0cb3;
+  background: var(--backdrop-bg);
   backdrop-filter: blur(4px);
 }
 dialog header {
@@ -1506,9 +1638,9 @@ dialog label {
   padding: 7px 14px;
 }
 .pill.connected {
-  color: #c9f5e4;
-  border-color: #2f6f5c;
-  background: #1d3b34;
+  color: var(--pill-connected-color);
+  border-color: var(--pill-connected-border);
+  background: var(--pill-connected-bg);
   cursor: default;
 }
 
@@ -1530,20 +1662,20 @@ dialog label {
   line-height: 1;
 }
 .mark.error {
-  color: #ff8a8a;
-  border-color: #7f3535;
-  background: #3a1f1f;
+  color: var(--mark-error-color);
+  border-color: var(--mark-error-border);
+  background: var(--mark-error-bg);
 }
 .mark.warning {
-  color: #f3c969;
-  border-color: #7a5d20;
-  background: #3a301a;
+  color: var(--mark-warning-color);
+  border-color: var(--mark-warning-border);
+  background: var(--mark-warning-bg);
 }
 .mark.note,
 .mark.info {
-  color: #8ab4ff;
-  border-color: #35507f;
-  background: #1f2a3a;
+  color: var(--mark-info-color);
+  border-color: var(--mark-info-border);
+  background: var(--mark-info-bg);
 }
 
 /* Placeholders while a report is still being fetched: an empty list reads as
@@ -1576,7 +1708,7 @@ dialog label {
   line-height: 1.55;
 }
 .source-excerpt-line.highlighted {
-  background: #472525;
+  background: var(--surface-selected);
   box-shadow: inset 3px 0 var(--accent);
 }
 .source-gutter {
@@ -1651,9 +1783,9 @@ dialog label {
   align-items: center;
   gap: 10px;
   padding: 10px 16px;
-  border-bottom: 1px solid #3a5f52;
-  background: #1d3b34;
-  color: #c9f5e4;
+  border-bottom: 1px solid var(--operation-border);
+  background: var(--operation-bg);
+  color: var(--operation-text);
   font-size: 14px;
 }
 
@@ -1732,7 +1864,7 @@ dialog label {
   border: 1px solid var(--line-strong);
   border-radius: 8px;
   background: var(--surface);
-  box-shadow: 0 12px 28px #00000066;
+  box-shadow: var(--shadow-menu);
 }
 .menu button {
   display: flex;
@@ -1862,10 +1994,10 @@ button.finding:disabled {
   gap: 4px 14px;
 }
 .tool-probe .absent {
-  color: #ffaaa7;
+  color: var(--tool-probe-absent);
 }
 .tool-probe .found {
-  color: #c9f5e4;
+  color: var(--tool-probe-found);
 }
 
 /* The report dialog's file list: one row per file, the total underneath. */
