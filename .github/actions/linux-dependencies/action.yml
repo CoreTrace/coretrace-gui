@@ -13,9 +13,10 @@ runs:
       run: |
         packages="libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev"
         sudo apt-get update
-        # Every package and version the install would fetch: the cache key
-        # changes exactly when there is something new to download.
-        apt-get install --simulate $packages | grep '^Inst ' | sort > "$RUNNER_TEMP/apt-plan.txt"
+        # APT prints the exact archive name (including version and architecture)
+        # and expected digest for each download, independently of the mirror.
+        sudo apt-get --print-uris -y -o Acquire::ForceHash=sha256 install $packages |
+          awk '$4 ~ /^SHA256:/ {print substr($4, 8), $2}' | sort > "$RUNNER_TEMP/apt-plan.txt"
         echo "packages=$packages" >> "$GITHUB_OUTPUT"
         echo "hash=$(sha256sum "$RUNNER_TEMP/apt-plan.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
@@ -31,17 +32,12 @@ runs:
       run: |
         cache=~/.cache/apt-archives
         mkdir -p "$cache"
-        # apt checks each cached file against the signed package index and
-        # downloads it again if it does not match, so the cache cannot change
-        # what gets installed.
-        if compgen -G "$cache/*.deb" > /dev/null; then
-          sudo cp "$cache"/*.deb /var/cache/apt/archives/
-        fi
-        sudo apt-get install -y -o APT::Keep-Downloaded-Packages=true ${{ steps.plan.outputs.packages }}
-        # Drop versions the index no longer offers, so the cache holds only
-        # what the next run can use.
-        sudo apt-get autoclean
+        archives=$(mktemp -d)
+        chmod 755 "$archives"
+        bash "$GITHUB_ACTION_PATH/restore.sh" "$cache" "$archives" < "$RUNNER_TEMP/apt-plan.txt"
+        sudo apt-get install -y -o Dir::Cache::archives="$archives" -o APT::Keep-Downloaded-Packages=true ${{ steps.plan.outputs.packages }}
+        # Keep only verified archives and new downloads from this install.
         rm -f "$cache"/*.deb
-        if compgen -G "/var/cache/apt/archives/*.deb" > /dev/null; then
-          cp /var/cache/apt/archives/*.deb "$cache"/
+        if compgen -G "$archives/*.deb" > /dev/null; then
+          cp "$archives"/*.deb "$cache"/
         fi

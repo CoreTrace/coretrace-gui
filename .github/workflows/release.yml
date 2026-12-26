@@ -32,6 +32,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
+      - name: Test Linux package cache verification
+        if: runner.os == 'Linux'
+        run: bash .github/actions/linux-dependencies/test-restore.sh
       - name: Linux desktop dependencies
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-dependencies
