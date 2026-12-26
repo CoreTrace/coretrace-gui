@@ -44,20 +44,6 @@ import type {
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 loader.config({ monaco });
-
-/**
- * Monaco's modifier for the physical Ctrl key. Its names follow the OS:
- * `WinCtrl` is Ctrl on macOS but the Windows/Super key elsewhere, and `CtrlCmd`
- * is Ctrl elsewhere but Cmd on macOS. A shortcut on the real Ctrl key
- * everywhere needs the one that means Ctrl here.
- */
-export function physicalCtrl(
-  platform = globalThis.navigator?.userAgent ?? "",
-): number {
-  return /Mac|iPhone|iPad/.test(platform)
-    ? monaco.KeyMod.WinCtrl
-    : monaco.KeyMod.CtrlCmd;
-}
 const diagnosticOwner = "coretrace";
 
 function findingMarkers(model: monaco.editor.ITextModel, findings: Finding[]) {
@@ -674,50 +660,40 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
       window.addEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onKey);
     }, []);
-    /** Activates the tab `step` places away in the order shown, wrapping at
-        either end. With fewer than two tabs there is nowhere to go. */
-    const cycleTab = (step: 1 | -1) => {
-      if (tabs.length < 2) return;
-      const index = tabs.findIndex((t) => t.path === active);
-      const from = index < 0 ? (step > 0 ? -1 : 0) : index;
-      const next = (from + step + tabs.length) % tabs.length;
-      const target = tabs[next];
-      if (!target) return;
-      setActive(target.path);
-      // Focus on the tab bar follows the selection, as with the arrow keys;
-      // focus in the code or elsewhere stays where the reader left it.
-      const list = rootRef.current?.querySelector('[role="tablist"]');
-      if (list?.contains(document.activeElement)) {
-        list.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-      }
-    };
-    const cycleTabRef = useRef(cycleTab);
-    cycleTabRef.current = cycleTab;
     useEffect(() => {
+      if (!visible || tabs.length < 2) return;
       const onKey = (event: KeyboardEvent) => {
-        // The real Ctrl key on every OS, as in VS Code and Safari: Cmd+Tab
-        // belongs to macOS. When the code has focus, Monaco has already
-        // answered it with the commands registered in `mounted`.
-        // `code` names the physical key, whatever name the platform gives
-        // Shift+Tab in `key`.
         if (
           (event.key !== "Tab" && event.code !== "Tab") ||
           !event.ctrlKey ||
           event.metaKey ||
           event.altKey ||
-          event.defaultPrevented
+          event.defaultPrevented ||
+          rootRef.current?.closest("[hidden]") ||
+          (event.target instanceof Element &&
+            event.target.closest("dialog[open]"))
         )
           return;
-        // The editor stays mounted behind other pages; only answer when it is
-        // the page in front.
-        if (rootRef.current?.closest("[hidden]")) return;
-        // Neither a tab character nor a jump to another control.
+        const index = tabs.findIndex((tab) => tab.path === active);
+        if (index < 0) return;
         event.preventDefault();
-        cycleTabRef.current(event.shiftKey ? -1 : 1);
+        event.stopPropagation();
+        const next =
+          (index + (event.shiftKey ? -1 : 1) + tabs.length) % tabs.length;
+        const target = tabs[next];
+        if (!target) return;
+        setActive(target.path);
+        const list = rootRef.current?.querySelector('[role="tablist"]');
+        if (list?.contains(document.activeElement)) {
+          list
+            .querySelectorAll<HTMLButtonElement>('[role="tab"]')
+            [next]?.focus();
+        }
       };
-      window.addEventListener("keydown", onKey);
-      return () => window.removeEventListener("keydown", onKey);
-    }, []);
+      // Capture before Monaco dispatches shortcuts shared by all mounted editors.
+      window.addEventListener("keydown", onKey, true);
+      return () => window.removeEventListener("keydown", onKey, true);
+    }, [active, tabs, visible]);
     const matches = useMemo(() => {
       if (!quickOpen || !visible || !allFiles) return [];
       const needle = query.trim().toLowerCase();
@@ -1027,14 +1003,6 @@ export const WorkspaceEditor = forwardRef<EditorHandle, Props>(
     const mounted: OnMount = (instance) => {
       editor.current = instance;
       trackModel(instance);
-      // Keys typed in the code reach Monaco first, and it would insert a tab.
-      const ctrl = physicalCtrl();
-      instance.addCommand(ctrl | monaco.KeyCode.Tab, () =>
-        cycleTabRef.current(1),
-      );
-      instance.addCommand(ctrl | monaco.KeyMod.Shift | monaco.KeyCode.Tab, () =>
-        cycleTabRef.current(-1),
-      );
       if (visible && pendingLine.current) {
         reveal(activePath.current, pendingLine.current);
       }

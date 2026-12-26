@@ -11,11 +11,7 @@ import { createRef, useLayoutEffect, useRef } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OnMount } from "@monaco-editor/react";
-import {
-  physicalCtrl,
-  WorkspaceEditor,
-  type EditorHandle,
-} from "./WorkspaceEditor";
+import { WorkspaceEditor, type EditorHandle } from "./WorkspaceEditor";
 import { isMakefile } from "./makefile";
 import { workspaceLabel } from "../pathLabels";
 import { ConfirmProvider } from "../components/Dialog";
@@ -54,16 +50,6 @@ const models = vi.hoisted(
 );
 const reads = vi.hoisted(() => vi.fn());
 const setModelMarkers = vi.hoisted(() => vi.fn());
-/** The commands the editor registered with Monaco, by keybinding. */
-const commands = vi.hoisted(() => new Map<number, () => void>());
-// Monaco's own values, so a wrong modifier is a wrong keybinding here too.
-const KeyMod = vi.hoisted(() => ({
-  CtrlCmd: 2048,
-  Shift: 1024,
-  Alt: 512,
-  WinCtrl: 256,
-}));
-const KeyCode = vi.hoisted(() => ({ Tab: 2 }));
 vi.mock("@monaco-editor/react", () => ({
   loader: { config: vi.fn() },
   default: ({
@@ -114,9 +100,6 @@ vi.mock("@monaco-editor/react", () => ({
       onMount(
         {
           focus() {},
-          addCommand: (keybinding: number, handler: () => void) => {
-            commands.set(keybinding, handler);
-          },
           getModel: () => models.get(currentPath.current),
           onDidChangeModel: (listener: () => void) => {
             modelChanged.current = listener;
@@ -157,8 +140,6 @@ vi.mock("monaco-editor/esm/vs/editor/editor.api", () => ({
   },
   Uri: { parse: (uri: string) => uri },
   MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
-  KeyMod,
-  KeyCode,
   editor: { getModel: (uri: string) => models.get(uri), setModelMarkers },
 }));
 vi.mock("monaco-editor/esm/vs/basic-languages/monaco.contribution", () => ({}));
@@ -201,7 +182,6 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.resetAllMocks();
-  commands.clear();
   vi.mocked(desktop.files).mockResolvedValue({
     entries: [{ name: "main.ts", path: "main.ts", directory: false }],
     total: 1,
@@ -409,30 +389,31 @@ it("updates dirtiness without reading full text on each edit", async () => {
   expect(dirty.mock.calls).toEqual([[false], [true]]);
 });
 
+function roots(visible: string, paths = ["main.ts"]) {
+  return (
+    <ConfirmProvider>
+      {["a", "b"].map((id) => (
+        <div key={id} hidden={id !== visible}>
+          <WorkspaceEditor
+            workspace={{ id, name: id, path: `C:/${id}` }}
+            restore={{ paths, active: "main.ts" }}
+            visible={id === visible}
+            dirtyChanged={vi.fn()}
+            run={vi.fn()}
+            busy={false}
+            notify={vi.fn()}
+          />
+        </div>
+      ))}
+    </ConfirmProvider>
+  );
+}
+
 it("routes the save shortcut to the visible root after switching back", async () => {
   vi.mocked(desktop.save).mockImplementation(async (_id, _path, content) => ({
     content,
     revision: "saved",
   }));
-  function roots(visible: string) {
-    return (
-      <ConfirmProvider>
-        {["a", "b"].map((id) => (
-          <div key={id} hidden={id !== visible}>
-            <WorkspaceEditor
-              workspace={{ id, name: id, path: `C:/${id}` }}
-              restore={{ paths: ["main.ts"], active: "main.ts" }}
-              visible={id === visible}
-              dirtyChanged={vi.fn()}
-              run={vi.fn()}
-              busy={false}
-              notify={vi.fn()}
-            />
-          </div>
-        ))}
-      </ConfirmProvider>
-    );
-  }
   const { rerender } = render(roots("a"));
   let buffer = await screen.findByRole("textbox", { name: "Editor buffer" });
   fireEvent.change(buffer, { target: { value: "draft a" } });
@@ -906,13 +887,13 @@ it("moves focus with the selection when it is on the tab bar", async () => {
 
 it("does nothing with a single open file, or none", async () => {
   await withOpenFiles(["a.ts"]);
-  ctrlTab();
-  ctrlTab({ shiftKey: true });
+  expect(ctrlTab()).toBe(true);
+  expect(ctrlTab({ shiftKey: true })).toBe(true);
   expect(selectedTab()?.textContent).toContain("a.ts");
   cleanup();
 
   await withOpenFiles([]);
-  expect(() => ctrlTab()).not.toThrow();
+  expect(ctrlTab()).toBe(true);
   expect(selectedTab()).toBeUndefined();
 });
 
@@ -929,33 +910,38 @@ it("ignores the shortcut while the editor page is hidden", async () => {
   expect(selectedTab(true)?.textContent).toContain("b.ts");
 });
 
-it("switches files from inside the code with Monaco commands on the real Ctrl key", async () => {
-  await withOpenFiles(["a.ts", "b.ts", "c.ts"]);
-  // jsdom reports Linux, where the physical Ctrl key is Monaco's CtrlCmd.
-  // WinCtrl would be the Super key here: the bug this test is for.
-  expect(commands.has(KeyMod.WinCtrl | KeyCode.Tab)).toBe(false);
-  const next = commands.get(KeyMod.CtrlCmd | KeyCode.Tab);
-  const previous = commands.get(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.Tab);
-  expect(next).toBeDefined();
-  expect(previous).toBeDefined();
-
-  act(() => next?.());
-  await waitFor(() => expect(selectedTab()?.textContent).toContain("a.ts"));
-  act(() => previous?.());
-  await waitFor(() => expect(selectedTab()?.textContent).toContain("c.ts"));
+it("leaves shortcuts in the quick-open dialog alone", async () => {
+  vi.mocked(desktop.allFiles).mockResolvedValue({ paths: [], partial: false });
+  await withOpenFiles(["a.ts", "b.ts"]);
+  fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+  const input = await screen.findByRole("combobox", { name: "Nom du fichier" });
+  input.focus();
+  expect(ctrlTab()).toBe(true);
+  expect(selectedTab()?.textContent).toContain("b.ts");
 });
 
-it("names the physical Ctrl key in Monaco's terms on each OS", () => {
-  // Monaco's WinCtrl is Ctrl on macOS and Super elsewhere; CtrlCmd the reverse.
-  expect(
-    physicalCtrl("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit"),
-  ).toBe(KeyMod.WinCtrl);
-  expect(physicalCtrl("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit")).toBe(
-    KeyMod.CtrlCmd,
-  );
-  expect(physicalCtrl("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(
-    KeyMod.CtrlCmd,
-  );
+it("cycles only the visible workspace before Monaco handles the shortcut", async () => {
+  const paths = ["other.ts", "third.ts", "main.ts"];
+  const { rerender } = render(roots("a", paths));
+  await screen.findByRole("tab", { name: "main.ts", selected: true });
+  rerender(roots("b", paths));
+  await screen.findByRole("tab", { name: "main.ts", selected: true });
+  rerender(roots("a", paths));
+
+  const buffer = screen.getByRole("textbox", { name: "Editor buffer" });
+  buffer.focus();
+  const monacoKeydown = vi.fn((event: Event) => event.preventDefault());
+  buffer.addEventListener("keydown", monacoKeydown);
+  expect(ctrlTab()).toBe(false);
+  expect(selectedTab()?.textContent).toContain("other.ts");
+  ctrlTab({ shiftKey: true });
+  expect(selectedTab()?.textContent).toContain("main.ts");
+  ctrlTab({ shiftKey: true });
+  expect(selectedTab()?.textContent).toContain("third.ts");
+  expect(monacoKeydown).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(buffer);
+  rerender(roots("b", paths));
+  expect(selectedTab()?.textContent).toContain("main.ts");
 });
 
 it("recognises Shift+Tab by its physical key whatever the platform calls it", async () => {
