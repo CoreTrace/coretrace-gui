@@ -53,7 +53,7 @@ monaco.editor.defineTheme("ctrace-dark", {
   colors: {},
 });
 monaco.editor.defineTheme("ctrace-light", {
-  base: "vs-light" as unknown as monaco.editor.BuiltinTheme,
+  base: "vs",
   inherit: true,
   rules: [],
   colors: {},
