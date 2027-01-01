@@ -1,6 +1,8 @@
 import { displayPath } from "../pathLabels";
 import { msg, LANGUAGES, setLanguage, type Language } from "../i18n";
+import { type ThemePreference } from "../theme";
 import { useLanguage } from "../useLanguage";
+import { useTheme } from "../useTheme";
 import {
   ArrowUpRight,
   Github,
@@ -137,6 +139,7 @@ export function Settings({
   notify: (message: string) => void;
 }) {
   const selectedLanguage = useLanguage();
+  const { preference, setPreference } = useTheme();
   const [installError, setInstallError] = useState("");
   const [members, setMembers] = useState<Member[]>([]);
   const [connectingGitHub, setConnectingGitHub] = useState(false);
@@ -254,6 +257,20 @@ export function Settings({
               {name}
             </option>
           ))}
+        </select>
+      </section>
+      <section className="panel setting-row">
+        <label htmlFor="interface-theme">{msg("Thème de l’interface")}</label>
+        <select
+          id="interface-theme"
+          value={preference}
+          onChange={(event) =>
+            setPreference(event.target.value as ThemePreference)
+          }
+        >
+          <option value="system">{msg("Système")}</option>
+          <option value="light">{msg("Clair")}</option>
+          <option value="dark">{msg("Sombre")}</option>
         </select>
       </section>
       <section className="panel">
